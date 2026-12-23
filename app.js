@@ -43,7 +43,11 @@ let plan = null, tab = 'depot', view = 'month', year = null, month = null, depot
 function loadStore() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY));
-    if (s && s.params) return s;
+    if (s && s.params) {
+      // параметры, сохранённые до появления режима работы, получают режим по умолчанию
+      if (s.params.work === undefined) s.params.work = structuredClone(DEFAULT_PARAMS.work);
+      return s;
+    }
   } catch {}
   return { params: structuredClone(DEFAULT_PARAMS), wagons: [], fixed: [], savedAt: null };
 }
@@ -460,7 +464,7 @@ async function exportYear() {
     const data = await PlanExport.buildYear({
       ExcelJS, JSZip, year: y, codes,
       wagons: fleet().map(w => ({ id: w.id, ktz: w.ktz, accepted: utc(w.accepted) })),
-      events: plan.events.map(e => ({ wagon: e.wagon, code: e.code, start: sd(e.slot), shift: plan.crewOf(e.slot) >= 0 ? plan.crewOf(e.slot) % 2 + 1 : 0 })),
+      events: plan.events.map(e => ({ wagon: e.wagon, code: e.code, start: sd(e.slot), shift: store.params.work && plan.crewOf(e.slot) >= 0 ? plan.crewOf(e.slot) % 2 + 1 : 0 })), // 0 — смена по времени суток
       places: +store.params.places, limit: +store.params.weekLimit || +store.params.places * 7,
     });
     const a = document.createElement('a');
