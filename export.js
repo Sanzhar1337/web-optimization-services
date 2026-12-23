@@ -24,7 +24,8 @@
     const W = weeksInYear(year), mon1 = week1Monday(year);
     const weekIdx = d => Math.floor((d - mon1) / (7 * DAY)); // 0..W-1 в пределах года
     const C0 = 3;                                            // первая колонка недель (D), 0-based
-    const codeRow0 = 3, headRow = codeRow0 + codes.length, row0 = headRow + 1, lastRow = row0 + wagons.length - 1;
+    // строки: 3.. — счётчики по видам, затем «Всего», затем заголовок и вагоны
+    const codeRow0 = 3, totalRow = codeRow0 + codes.length, headRow = totalRow + 1, row0 = headRow + 1, lastRow = row0 + wagons.length - 1;
     const sheetName = `${year} г.`, loadName = 'График загрузки';
 
     // ТО по вагонам и неделям
@@ -81,6 +82,11 @@
         set(r, C0 + w, { formula: `COUNTIF(${col}$${row0}:${col}$${lastRow},"*"&$C$${r}&"*")`, result: counts[i][w] }, center);
       }
     });
+    set(totalRow, 2, 'Всего', { ...center, font: { bold: true } });
+    for (let w = 0; w < W; w++) {
+      const col = colName(C0 + w);
+      set(totalRow, C0 + w, { formula: `SUM(${col}${codeRow0}:${col}${totalRow - 1})`, result: counts.reduce((m, r) => m + r[w], 0) }, { ...center, font: { bold: true } });
+    }
     ['№', 'KTZH №', 'STAKAZ №'].forEach((t, c) => set(headRow, c, t, { font: { bold: true }, alignment: { vertical: 'middle' }, border: BORDER }));
 
     // вагоны
@@ -109,7 +115,7 @@
     ls.getCell('A2').value = 'Лимит, вагонов/нед'; ls.getCell('A2').font = { bold: true };
     ls.getCell('B2').value = limit; ls.getCell('B2').font = { color: { argb: 'FF0000FF' } }; ls.getCell('B2').fill = fill('FFFFFF00');
     ls.getCell('C2').value = limit === places * 7 ? `из условий: не более 7 заходов по ${places} вагонов в неделю` : `из условий: не более ${limit} вагонов в неделю`; ls.getCell('C2').font = { italic: true, size: 9 };
-    const heads = ['Неделя', ...codes, 'Лимит', 'Партий'];
+    const heads = ['Неделя', ...codes, 'Всего', 'Лимит', 'Партий'];
     heads.forEach((h, c) => {
       const cell = ls.getCell(5, c + 1);
       cell.value = h; cell.font = { bold: true }; cell.fill = fill('FFD9D9D9');
@@ -120,8 +126,10 @@
       const r = 6 + w;
       ls.getCell(r, 1).value = w + 1;
       codes.forEach((_, i) => { ls.getCell(r, 2 + i).value = { formula: `INDEX(${range},${i + 1},$A${r})`, result: counts[i][w] }; });
-      ls.getCell(r, 2 + codes.length).value = { formula: '$B$2', result: limit };
-      ls.getCell(r, 3 + codes.length).value = batches[w];
+      ls.getCell(r, 2 + codes.length).value = { formula: `SUM(B${r}:${colName(codes.length)}${r})`, result: counts.reduce((m, c) => m + c[w], 0) };
+      ls.getCell(r, 2 + codes.length).font = { bold: true };
+      ls.getCell(r, 3 + codes.length).value = { formula: '$B$2', result: limit };
+      ls.getCell(r, 4 + codes.length).value = batches[w];
     }
 
     // ExcelJS не умеет диаграммы — дописываем её в готовый файл
@@ -143,7 +151,7 @@
         + `<c:spPr><a:solidFill><a:srgbClr val="${BAR_COLORS[i % BAR_COLORS.length]}"/></a:solidFill></c:spPr><c:invertIfNegative val="0"/>`
         + `${cat}<c:val><c:numRef><c:f>${ref(col, 6, last)}</c:f>${cache(counts[i])}</c:numRef></c:val></c:ser>`;
     }).join('');
-    const lc = colName(1 + codes.length), n = codes.length;
+    const lc = colName(2 + codes.length), n = codes.length; // после столбца «Всего»
     const line = `<c:ser><c:idx val="${n}"/><c:order val="${n}"/>${tx(lc, 'Лимит')}`
       + '<c:spPr><a:ln w="28575"><a:solidFill><a:srgbClr val="C00000"/></a:solidFill><a:prstDash val="dash"/></a:ln></c:spPr><c:marker><c:symbol val="none"/></c:marker>'
       + `${cat}<c:val><c:numRef><c:f>${ref(lc, 6, last)}</c:f>${cache(weeks.map(() => limit))}</c:numRef></c:val><c:smooth val="0"/></c:ser>`;

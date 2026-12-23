@@ -25,12 +25,12 @@ p = buildPlan({ wagons: [wl('A'), wl('B'), wl('C')], strategy: [S2], start, year
 assert.deepStrictEqual(p.events.map(e => [e.wagon, e.slot - 15 * D]), [['A', 0], ['B', 0], ['C', 6]]);
 assert.ok(p.events[2].gap > p.maxGap);
 
-// 3. WG заходит на своё ТО вместе с заходом и уходит сразу; лишнего ТО ради следующего захода у WG нет
+// 3. В парке ровно один WG и он на своём ТО: когда WG уехал, со следующим заходом приходит WG снова
 const wg = { id: 'G', type: 'WG', accepted: start };
 p = buildPlan({ wagons: [wl('A'), wl('B'), wg], strategy: [S2], start, years: 0.05, places: 2 });
-assert.deepStrictEqual(p.events.map(e => [e.wagon, e.slot - 15 * D]), [['G', 0], ['A', 0], ['B', 6]]);
-assert.ok(p.maxInDepot <= 2);
-assert.strictEqual(p.groups.find(g => g.slot === 15 * D + 6).noWG, true); // заход B — без WG, это видно
+assert.deepStrictEqual(p.events.map(e => [e.wagon, e.slot - 15 * D]), [['G', 0], ['A', 0], ['G', 6], ['B', 6]]);
+assert.ok(p.maxInDepot <= 2 && p.maxWG === 1);
+assert.strictEqual(p.noWGHours, 0);
 
 // 4. Ручная корректировка: ТО переносится, следующее считается от неё
 const moved = new Date(start.getTime() + 20 * 864e5);
@@ -105,6 +105,7 @@ p = buildPlan({ wagons: fleet150, strategy: [S2, S3, S4, S6], start, years: 1, p
   work: { onDays: 2, offDays: 2, crews: 2, startHour: 8, hours: 12 } });
 assert.ok(p.workFillShare > 0.95, `парк в рабочее время заполнен до 8+ только ${(p.workFillShare * 100).toFixed(0)}% времени`);
 assert.ok(p.maxInDepot <= 10 && p.maxWG <= 1);
+assert.strictEqual(p.noWGHours, 0, 'в парке всегда есть WG');
 
 // 14. Плавный рост: 12 вагонов, которым одновременно пора на S4; S4 не больше «прошлая неделя + 2»
 const S4r = { ...S4, ramp: 2 };
@@ -159,6 +160,7 @@ const s2morn = p.events.find(e => e.code === 'S2' && hourOf(e.slot) === 5);
 assert.strictEqual(s2morn.out - s2morn.slot, 11);
 assert.ok(p.workFillShare > 0.9, `парк заполнен до 8+ только ${(p.workFillShare * 100).toFixed(0)}% рабочего времени`);
 assert.ok(p.maxInDepot <= 10 && p.maxWG <= 1);
+assert.strictEqual(p.noWGHours, 0, 'при подаче в 05:00/16:00 в парке всегда ровно один WG');
 
 // 18. Невозможная история игнорируется: S8 через 12 дней после приёмки не бывает — цикл от приёмки
 const S8 = { code: 'S8', intervalDays: 720, hours: 120 };

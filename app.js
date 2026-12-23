@@ -211,7 +211,7 @@ function renderStats() {
     ...(store.params.batchesPerWeek ? [[`${plan.maxWeekBatches} / ${store.params.batchesPerWeek}`, 'заходов в неделю (макс.)']] : [[plan.avgFill.toFixed(1), 'в среднем вагонов, когда парк работает']]),
     [store.params.weekLimit ? `${plan.maxWeek} / ${store.params.weekLimit}` : plan.maxWeek, 'макс. вагонов на ТО за неделю', store.params.weekLimit > 0 && plan.maxWeek > store.params.weekLimit],
     ...(store.params.needWG ? [[plan.maxWG, 'WG в парке одновременно (макс.)', plan.maxWG > 1],
-      [plan.groups.filter(g => g.noWG).length, 'заходов без WG (ни одному WG не подошёл срок)']] : []),
+      [plan.noWGHours, 'часов: вагоны в парке без WG', plan.noWGHours > 0]] : []),
     ...(plan.types.some(t => t.ramp) ? [[plan.events.filter(e => e.deferred).length, 'раз старшее ТО отложено (плавный рост)']] : []),
     [(plan.events.reduce((m, e) => m + e.gap, 0) / Math.max(1, plan.events.length) / plan.perDay).toFixed(1), 'средний интервал между ТО, дн'],
     ...(store.params.needWG && !plan.hasWG ? [['нет WG', 'в парке нет генераторного вагона', true]] : []),
@@ -253,7 +253,7 @@ function renderDepot() {
   $('#trackTitle').textContent = `Путь ТО — место для: ${places} ваг. · занято ${cars.length}`;
   const crew = plan.crewOf(x);
   $('#depotInfo').innerHTML = (crew < 0 ? '<b>Нерабочее время.</b> ' : `<b>Смену ведёт бригада ${crew + 1}.</b> `) + (cars.length
-    ? (hasWG ? 'Генераторный вагон WG на ТО' : 'Генераторного вагона сейчас нет (его ТО закончено)')
+    ? (hasWG ? 'Генераторный вагон WG на месте' : '<span class="bad">Нет генераторного вагона WG</span>')
     : 'Парк пуст');
   const slots = cars.map(c => {
     const { type, num } = carLabel(c.id, c.type);
@@ -356,6 +356,7 @@ function renderGantt() {
     + `<tr><th colspan="3" class="lh legend-shifts"><span class="s1">Смена 1</span><span class="s2">Смена 2</span></th>${top}</tr>`
     + `<tr>${L}${cols[0].week ? 'Неделя' : 'День'}</th>${labels}</tr>`
     + codes.map((code, k) => `<tr class="cnt">${L}${esc(code)}</th>${counts[k].map(v => `<td>${v}</td>`).join('')}</tr>`).join('')
+    + `<tr class="cnt total">${L}Всего</th>${cols.map((_, i) => `<td>${counts.reduce((m, r) => m + r[i], 0)}</td>`).join('')}</tr>`
     + `<tr class="cols"><th class="c1">№</th><th class="c2">KTZH №</th><th class="c3">STAKAZ №</th><th colspan="${n}"></th></tr>`
     + '</thead>';
 

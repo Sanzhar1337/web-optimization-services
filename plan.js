@@ -118,7 +118,7 @@
 
     const inside = new Set(); // вагоны в парке
     let power = null;         // WG, который сейчас в парке на своём ТО (в парке не больше одного WG)
-    let maxInDepot = 0, maxWG = 0, busySlots = 0, filledSum = 0, workSlots = 0, workFull = 0, workSum = 0;
+    let maxInDepot = 0, maxWG = 0, busySlots = 0, filledSum = 0, workSlots = 0, workFull = 0, workSum = 0, noWGHours = 0;
 
     for (let x = 0; x < slots; x++) {
       // можно подавать вагоны: час подачи (если задан) или рабочий час, и лимит заходов не исчерпан
@@ -177,17 +177,20 @@
       const wantFill = !!batchesPerWeek && inside.size < minFill;
 
       const before = events.length;
-      // 3. сначала WG — заход идёт с генераторным вагоном на его ТО
+      // 3. сначала WG — в парке всегда ровно один генераторный вагон, и он здесь на своём ТО.
+      // Нет WG со сроком — берём WG с ближайшим сроком и делаем его ТО раньше; заход без WG — только если
+      // свободного WG нет вовсе (все ещё не поступили) или упёрлись в недельный лимит
       let noWGForBatch = false;
       if ((due.length || inside.size || wantFill) && needWG && hasWG && !power && open) {
-        // WG со сроком нет — берём WG с ближайшим сроком, но не раньше чем за «допуск + запас»:
-        // гнать WG на лишнее ТО ради захода бессмысленно, тогда заход идёт без WG
-        const reach = x + pull + margin + maxDur;
-        const wg = st.filter(s => s.wg && available(s) && firstDue(s) <= reach).sort((a, b) => firstDue(a) - firstDue(b))[0];
+        const wg = st.filter(s => s.wg && available(s) && firstDue(s) < Infinity).sort((a, b) => firstDue(a) - firstDue(b))[0];
         const dueWG = due.find(q => q.s.wg);
-        const q = dueWG ? recheck(dueWG, x, true) : wg && recheck(pick(wg, Math.max(x, firstDue(wg)), pull, true), Math.max(x, firstDue(wg)), true);
+        const at = wg && Math.max(x, firstDue(wg));
+        let q = dueWG ? recheck(dueWG, x, true) : wg && recheck(pick(wg, at, pull, true), at, true);
+        // старшее ТО упёрлось в плавный рост — WG всё равно нужен: делаем ему младшее ТО
+        const cand = dueWG ? dueWG.s : wg;
+        if (!q && cand) q = { s: cand, t: types[0], due: cand.last[0] + types[0].interval, first: firstDue(cand), deferred: true };
         if (q && (room() > 0 || inside.has(q.s)) && weekOk(x, false)) startJob(q.s, q.t, q.due, false, q.deferred);
-        noWGForBatch = !power && !q;
+        noWGForBatch = !power;
       }
       const canWork = (!needWG || !hasWG || power || noWGForBatch) && open;
       if (canWork) {
@@ -200,9 +203,10 @@
         // 4. парк недозаполнен — подтягиваем ближайшие ТО раньше срока (не раньше чем за pullDays):
         // в режиме заходов — в момент захода, иначе и пока парк работает
         if ((due.length || wantFill || (inside.size && !batchesPerWeek)) && inside.size < minFill) {
-          // добор до minFill в режиме заходов: годится любой вагон со сроком в пределах цикла младшего ТО —
+          // добор до minFill в режиме заходов: годится вагон со сроком в пределах полцикла младшего ТО —
           // заполненный парк важнее, чем лишние ТО раньше срока
-          const fillWin = wantFill ? Math.max(pull, types[0].interval) : pull;
+          // окно — полцикла младшего ТО: вагон, только что прошедший ТО, не попадёт в добор снова через день
+          const fillWin = wantFill ? Math.max(pull, Math.floor(types[0].interval / 2)) : pull;
           // вид ТО выбираем как на дату срока самого вагона — окно добора не должно превращать S2 в ранний S3/S4
           const asDue = s => pick(s, Math.max(x, firstDue(s)), pull, true);
           const pool = st.filter(s => available(s) && !(needWG && s.wg) && firstDue(s) <= x + fillWin).map(asDue).filter(Boolean).sort((a, b) => a.first - b.first);
@@ -231,13 +235,14 @@
       let wgIn = 0;
       for (const s of inside) if (s.wg) wgIn++;
       maxWG = Math.max(maxWG, wgIn);
+      if (needWG && hasWG && inside.size && !wgIn) noWGHours += SLOT_H; // вагоны в парке без генераторного
     }
 
     return {
       events, groups, slots, types, start, perDay: PER_DAY, slotHours: SLOT_H,
       maxGap: types.length ? types[0].interval : 0, maxInDepot, maxWG, hasWG,
       maxWeek: Math.max(0, ...weekUsed), maxWeekBatches: Math.max(0, ...weekBatches),
-      workFillAvg: workSlots ? workSum / workSlots : 0, workFillShare: workSlots ? workFull / workSlots : 0, avgFill: busySlots ? filledSum / busySlots : 0,
+      noWGHours, workFillAvg: workSlots ? workSum / workSlots : 0, workFillShare: workSlots ? workFull / workSlots : 0, avgFill: busySlots ? filledSum / busySlots : 0,
       crewOf: cal.crewOf, shiftOf: cal.shiftOf, shifts: cal.shifts, workHoursWeek: cal.workHoursWeek, crewHoursWeek: cal.crewHoursWeek,
     };
   }
