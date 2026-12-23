@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>План ТО вагонов</title>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<style>
+  :root {
+    --bg:#eef3f8; --card:#fff; --line:#dfe6ee; --text:#1f2a37; --muted:#6b7684;
+    --green:#1e7b46; --blue:#1d6fe0; --navy:#0b3d91; --orange:#e8590c;
+    --WG:#ef7f84; --WL:#5cb85c; --WS:#f4a261; --WSb:#5b9bea;
+  }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; font:14px/1.45 "Segoe UI", system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; gap:14px; padding:12px 20px; background:#fff; border-bottom:1px solid var(--line); position:sticky; top:0; z-index:10; }
+  .logo { width:38px; height:38px; border-radius:9px; background:linear-gradient(135deg,#1f8a8a,#2f6f9f); color:#fff; display:grid; place-items:center; font-weight:700; font-size:18px; }
+  header h1 { margin:0; font-size:19px; font-weight:700; }
+  .pill { font-size:12px; color:var(--muted); background:#f3f6f9; border:1px solid var(--line); border-radius:999px; padding:3px 10px; }
+  .pill::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; background:#2fb36d; margin-right:6px; vertical-align:1px; }
+  .layout { display:grid; grid-template-columns:230px 1fr; min-height:calc(100vh - 63px); }
+  aside { background:#fff; border-right:1px solid var(--line); padding:16px 16px; display:flex; flex-direction:column; gap:10px; }
+  aside h4 { margin:4px 0; font-size:11px; letter-spacing:.08em; color:var(--muted); }
+  .sb { display:flex; align-items:center; justify-content:center; gap:8px; width:100%; padding:10px 12px; border-radius:8px; font:600 14px "Segoe UI",system-ui,sans-serif; cursor:pointer; border:1px solid var(--line); background:#fff; color:var(--text); text-align:center; }
+  .sb:hover { filter:brightness(.97); }
+  .sb.green { background:var(--green); border-color:var(--green); color:#fff; }
+  .sb.blue { background:var(--blue); border-color:var(--blue); color:#fff; }
+  .sb.lblue { background:#e8f0fe; border-color:#b8cdf6; color:var(--navy); }
+  .sb.orange { background:#fff4e6; border-color:#f5c58f; color:#a1470b; }
+  .sb.violet { background:#f3efff; border-color:#d6cbff; color:#4b3a99; }
+  .note { font-size:12px; color:var(--muted); text-align:center; border:1px solid var(--line); border-radius:8px; padding:8px; }
+  main { padding:18px 22px; display:grid; gap:16px; align-content:start; min-width:0; }
+  .tabs { display:flex; gap:6px; flex-wrap:wrap; }
+  .tabs button { font:600 14px "Segoe UI",system-ui,sans-serif; padding:8px 14px; border-radius:8px; border:1px solid var(--line); background:#fff; cursor:pointer; color:var(--text); }
+  .tabs button[aria-selected="true"] { background:var(--navy); border-color:var(--navy); color:#fff; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; min-width:0; }
+  .card h2 { margin:0 0 12px; font-size:17px; }
+  .stats { display:flex; flex-wrap:wrap; gap:26px; }
+  .stat b { display:block; font-size:22px; }
+  .stat span { color:var(--muted); font-size:12px; }
+  .bad { color:#c62828; }
+  .bar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:12px; }
+  .bar button, .bar select, .bar input { font:inherit; padding:6px 10px; border:1px solid var(--line); border-radius:7px; background:#fff; color:var(--text); }
+  .bar button { cursor:pointer; }
+  .hint { color:var(--muted); font-size:12px; }
+
+  /* Состав в парке */
+  .track-title { text-align:center; font-weight:700; font-size:16px; margin:6px 0 14px; }
+  .track { position:relative; display:flex; gap:8px; padding:14px 18px 8px; background:#e6f0fb; border:1px solid #c9dcf2; border-radius:10px; overflow-x:auto; }
+  .track::before, .track::after { content:""; position:absolute; left:10px; right:10px; height:3px; background:repeating-linear-gradient(90deg,#3d4652 0 14px,#fff 14px 20px); top:44px; }
+  .track::after { top:50px; background:#3d4652; height:2px; }
+  .place { position:relative; z-index:1; display:flex; flex-direction:column; align-items:center; gap:6px; min-width:70px; }
+  .car { width:66px; height:58px; border-radius:6px; background:var(--c); border:2px solid rgba(0,0,0,.28); display:flex; flex-direction:column; align-items:center; justify-content:center; font-weight:800; color:#173017; line-height:1.05; box-shadow:0 2px 0 rgba(0,0,0,.12); }
+  .car b { font-size:16px; } .car span { font-size:15px; }
+  .car.empty { background:repeating-linear-gradient(45deg,#f6f9fc 0 6px,#edf2f7 6px 12px); border:2px dashed #b8c4d1; color:#9aa6b3; font-weight:600; font-size:12px; }
+  .cap { font-size:11px; text-align:center; color:var(--text); line-height:1.25; }
+  .cap .to { display:inline-block; padding:1px 6px; border-radius:4px; color:#fff; font-weight:700; }
+  .cap .pw { display:inline-block; padding:1px 6px; border-radius:4px; background:#fde2e3; color:#a3222a; font-weight:700; }
+
+  .legend { display:flex; gap:14px; flex-wrap:wrap; color:var(--muted); font-size:12px; }
+  .legend i { display:inline-block; width:12px; height:12px; border-radius:3px; vertical-align:-2px; margin-right:4px; }
+
+  .scroll { overflow:auto; max-height:68vh; }
+  table { border-collapse:collapse; font-size:13px; }
+  th, td { border:1px solid var(--line); padding:4px 8px; text-align:right; white-space:nowrap; }
+  th { background:#f2f5f9; position:sticky; top:0; z-index:1; }
+  td:first-child, th:first-child { text-align:left; }
+  tr.total td { font-weight:700; background:#f7f9fb; }
+  #gantt td, #gantt th { padding:0; min-width:26px; width:26px; height:22px; text-align:center; font-size:10px; }
+  #gantt td:first-child, #gantt th:first-child { width:auto; padding:0 8px; position:sticky; left:0; background:#fff; z-index:2; font-size:12px; }
+  #gantt th:first-child { background:#f2f5f9; z-index:3; }
+  #gantt td.ev { color:#fff; font-weight:700; cursor:pointer; }
+  #gantt td.fx { outline:2px solid #111; outline-offset:-2px; }
+  #gantt td.pw { background:repeating-linear-gradient(45deg,#fde2e3 0 4px,#fff 4px 8px); color:#a3222a; }
+  .tchip { display:inline-block; font-size:10px; font-weight:700; padding:0 4px; border-radius:3px; color:#173017; background:var(--c); margin-right:4px; }
+  .empty { color:var(--muted); padding:40px; text-align:center; }
+
+  dialog { border:1px solid var(--line); border-radius:12px; padding:22px; max-width:820px; width:95vw; }
+  dialog::backdrop { background:rgba(10,20,40,.35); }
+  dialog h2 { margin:0 0 12px; font-size:18px; }
+  dialog h3 { margin:18px 0 8px; font-size:14px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px 16px; }
+  label { display:grid; gap:3px; font-size:12px; color:var(--muted); }
+  label.check { display:flex; gap:8px; align-items:center; font-size:13px; color:var(--text); }
+  input, select { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; color:var(--text); background:#fff; }
+  #strat input { width:100%; }
+  #strat td { padding:3px; }
+  menu { display:flex; gap:8px; justify-content:flex-end; padding:0; margin:18px 0 0; }
+  menu button { font:inherit; padding:8px 14px; border-radius:7px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+  menu .primary { background:var(--green); border-color:var(--green); color:#fff; }
+  menu .left { margin-right:auto; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">▦</div>
+  <h1>План ТО вагонов</h1>
+  <span class="pill" id="saved">Нет данных</span>
+</header>
+
+<div class="layout">
+  <aside>
+    <h4>УПРАВЛЕНИЕ</h4>
+    <label class="sb green">⤒ Загрузить Excel<input type="file" id="file" accept=".xlsx,.xls,.csv" hidden></label>
+    <div class="note">Нужны столбцы «Номер вагона», «Тип вагона», «Дата приемки». Файл не покидает браузер.</div>
+    <button class="sb orange" id="template">Шаблон Excel</button>
+    <button class="sb lblue" id="export">⤓ Экспорт плана</button>
+    <button class="sb" id="demo">Демо-данные</button>
+    <button class="sb blue" id="openParams">⚙ Параметры</button>
+    <div style="margin-top:auto" class="legend" id="typeLegend"></div>
+  </aside>
+
+  <main>
+    <div id="emptyState" class="card empty" hidden>
+      Загрузите Excel с вагонами или нажмите «Демо-данные».<br>
+      <span class="hint">Файл обрабатывается только в вашем браузере и никуда не отправляется.</span>
+    </div>
+
+    <div id="content" hidden style="display:grid;gap:16px">
+      <section class="card stats" id="stats"></section>
+
+      <nav class="tabs" id="tabs">
+        <button data-tab="depot">Состав в парке</button>
+        <button data-tab="gantt">График ТО</button>
+        <button data-tab="summary">Сводка</button>
+        <button data-tab="fixed">Корректировки</button>
+      </nav>
+
+      <section class="card" data-panel="depot">
+        <div class="bar">
+          <button id="prevSlot">◀</button>
+          <input type="date" id="depotDate">
+          <select id="depotTime"></select>
+          <button id="nextSlot">▶</button>
+          <button id="nowSlot">Сейчас</button>
+          <span class="hint" id="depotInfo"></span>
+        </div>
+        <div class="track-title" id="trackTitle"></div>
+        <div class="track" id="track"></div>
+        <h3 style="font-size:14px;margin:18px 0 8px">Ближайшие заходы в парк</h3>
+        <div class="scroll" style="max-height:40vh"><table id="upcoming"></table></div>
+      </section>
+
+      <section class="card" data-panel="gantt">
+        <div class="bar">
+          <label style="display:flex;gap:6px;align-items:center">Месяц <input type="month" id="month"></label>
+          <div class="legend" id="toLegend"></div>
+        </div>
+        <p class="hint" style="margin:0 0 8px">Клик по ТО — перенести его или внести фактическую дату и время. Следующие ТО пересчитаются.</p>
+        <div class="scroll"><table id="gantt"></table></div>
+      </section>
+
+      <section class="card" data-panel="summary">
+        <div class="bar">
+          <div class="tabs" id="viewSeg">
+            <button data-view="week">Недели</button>
+            <button data-view="month">Месяцы</button>
+            <button data-view="year">Годы</button>
+          </div>
+          <label style="display:flex;gap:6px;align-items:center">Год <select id="year"></select></label>
+        </div>
+        <div class="scroll" style="max-height:60vh"><table id="summary"></table></div>
+      </section>
+
+      <section class="card" data-panel="fixed"><div id="fixed"></div></section>
+    </div>
+  </main>
+</div>
+
+<dialog id="params">
+  <form method="dialog" id="pform">
+    <h2>Параметры</h2>
+    <div class="grid">
+      <label>Начало плана<input type="date" name="start" required></label>
+      <label>Горизонт, лет<input type="number" name="years" min="1" max="30" required></label>
+      <label>Размер парка (вагонов всего)<input type="number" name="fleetSize" min="1" required></label>
+      <label>Мест в парке ТО одновременно<input type="number" name="places" min="1" required></label>
+      <label>Тип новых вагонов<select name="newWagonType"><option>WG</option><option>WL</option><option>WS</option><option>WSb</option></select></label>
+      <label>Дата приёмки новых вагонов<input type="date" name="newWagonDate" required></label>
+    </div>
+    <label class="check" style="margin-top:10px"><input type="checkbox" name="needWG"> В парке обязательно должен стоять генераторный вагон WG</label>
+    <p class="hint">Если размер парка больше, чем вагонов в файле, недостающие добавятся как новые. Если меньше — берутся первые N из файла.</p>
+
+    <h3>Стратегия ТО — от младшего вида к старшему</h3>
+    <table style="width:100%">
+      <thead><tr><th>Вид</th><th>Название</th><th>Периодичность, дней</th><th>Длительность, часов</th><th></th></tr></thead>
+      <tbody id="strat"></tbody>
+    </table>
+    <button type="button" id="addRow" style="margin-top:6px;font:inherit;padding:5px 10px;border-radius:6px;border:1px solid var(--line);background:#fff;cursor:pointer">+ Вид ТО</button>
+    <p class="hint">Периодичность первого (младшего) вида — это правило «не больше N дней между любыми ТО».
+      Периодичность 0 — вид не планируется. Старший вид заменяет младшие и обнуляет их отсчёт.
+      Столбец в Excel с названием вида (например «S4») читается как дата последнего такого ТО.</p>
+
+    <menu>
+      <button type="button" id="resetParams" class="left">По умолчанию</button>
+      <button value="cancel" formnovalidate>Отмена</button>
+      <button value="ok" class="primary">Применить и пересчитать</button>
+    </menu>
+  </form>
+</dialog>
+
+<script src="plan.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
