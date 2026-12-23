@@ -108,7 +108,7 @@ assert.ok(p.maxInDepot <= 10 && p.maxWG <= 1);
 
 // 14. Плавный рост: 12 вагонов, которым одновременно пора на S4; S4 не больше «прошлая неделя + 2»
 const S4r = { ...S4, ramp: 2 };
-const twelve = Array.from({ length: 12 }, (_, i) => ({ id: `R${i}`, type: 'WL', accepted: mon, last: { S4: new Date(mon.getTime() - 89 * 864e5) } }));
+const twelve = Array.from({ length: 12 }, (_, i) => ({ id: `R${i}`, type: 'WL', accepted: new Date(mon.getTime() - 400 * 864e5), last: { S4: new Date(mon.getTime() - 89 * 864e5), S2: new Date(mon.getTime() - 89 * 864e5) } }));
 p = buildPlan({ wagons: twelve, strategy: [S2, S3, S4r], start: mon, years: 0.25, needWG: false, places: 20 }); // лимит — по неделям пн–вс
 const s4 = p.events.filter(e => e.code === 'S4');
 const byWeek = [0, 0, 0, 0, 0, 0];
@@ -159,6 +159,16 @@ const s2morn = p.events.find(e => e.code === 'S2' && hourOf(e.slot) === 5);
 assert.strictEqual(s2morn.out - s2morn.slot, 11);
 assert.ok(p.workFillShare > 0.9, `парк заполнен до 8+ только ${(p.workFillShare * 100).toFixed(0)}% рабочего времени`);
 assert.ok(p.maxInDepot <= 10 && p.maxWG <= 1);
+
+// 18. Невозможная история игнорируется: S8 через 12 дней после приёмки не бывает — цикл от приёмки
+const S8 = { code: 'S8', intervalDays: 720, hours: 120 };
+const acc26 = new Date('2026-01-01T00:00:00Z');
+p = buildPlan({ wagons: [{ id: 'A', type: 'WL', accepted: acc26, last: { S8: new Date('2026-01-13T00:00:00Z') } }], strategy: [S2, S8], start: mon, years: 2, needWG: false });
+const firstS8 = p.events.find(e => e.code === 'S8');
+assert.ok(!firstS8 || firstS8.slot >= Math.floor((acc26.getTime() + 720 * 864e5 - mon.getTime()) / 36e5) - 2 * D, 'S8 не раньше чем через 720 дней после приёмки');
+// правдоподобная история сохраняется: S2 через 200 дней после приёмки
+p = buildPlan({ wagons: [{ id: 'B', type: 'WL', accepted: acc26, last: { S2: new Date('2026-12-28T00:00:00Z') } }], strategy: [S2], start: mon, years: 0.1, needWG: false });
+assert.strictEqual(p.events[0].slot, 15 * D - 7 * D); // 28.12 + 15 дней = 12.01 = неделя после 04.01
 
 // 11. Недели для экспорта: ISO-недели, как в шаблоне «ТО план 2027» (52 недели, 1-я неделя с 4 января)
 const X = require('./export.js');

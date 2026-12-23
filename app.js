@@ -540,11 +540,18 @@ async function importExcel(file) {
   });
   if (!wagons.length) return alert('В файле нет ни одной строки с номером, типом (WG/WL/WS/WSb) и правильной датой приёмки.');
 
+  // невозможная история (S8 через 12 дней после приёмки и т.п.) — убираем, цикл пойдёт от даты приёмки
+  const dropped = {};
+  for (const w of wagons) for (const st of store.params.strategy) {
+    const d = w.last[st.code];
+    if (d && +st.intervalDays > 0 && !Planner.plausible({ accepted: utc(w.accepted) }, st, utc(d))) { delete w.last[st.code]; dropped[st.code] = (dropped[st.code] || 0) + 1; }
+  }
   store.wagons = wagons;
   store.params.fleetSize = wagons.length;
   store.fixed = store.fixed.filter(f => seen.has(f.wagon));
   save(); replan();
   alert(`Загружено вагонов: ${wagons.length}.` + (codeKeys.length ? `\nИстория ТО из столбцов: ${codeKeys.map(c => c[1]).join(', ')}.` : '')
+    + (Object.keys(dropped).length ? `\nНевозможные даты прошлых ТО (раньше чем через полцикла после приёмки) не учтены, цикл от даты приёмки: ${Object.entries(dropped).map(([c, n]) => `${c} — ${n} ваг`).join(', ')}.` : '')
     + (bad.length ? `\nПропущены строки (нет номера, типа, неверная дата или повтор): ${bad.join(', ')}` : ''));
 }
 

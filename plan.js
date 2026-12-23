@@ -67,7 +67,9 @@
       const acc = slotOf(w.accepted, start);
       const last = types.map(t => {
         const h = w.last && w.last[t.code];
-        if (h) return slotOf(h, start);
+        // дата прошлого ТО правдоподобна, только если от приёмки до неё прошло хотя бы полцикла этого вида
+        // (S8 через 12 дней после приёмки невозможен) — иначе игнорируем и считаем цикл от приёмки
+        if (h && plausible(w, t, h)) return slotOf(h, start);
         // истории нет: считаем, что цикл шёл по графику от даты приёмки
         return acc >= 0 ? acc : acc + Math.floor(-acc / t.interval) * t.interval;
       });
@@ -283,7 +285,10 @@
     return { work: workArr, endOf, crewOf, shiftOf, shifts, weekOff, workHoursWeek: open * SLOT_H / cycle, crewHoursWeek: crewH * SLOT_H / cycle };
   }
 
-  const api = { buildPlan, slotOf, slotDate, SLOT_H, PER_DAY };
+  // прошлое ТО вида t могло быть, если от приёмки до него прошло не меньше половины цикла (и не раньше приёмки)
+  const plausible = (w, t, h) => h - w.accepted >= (+t.intervalDays || t.interval / PER_DAY) / 2 * 864e5;
+
+  const api = { buildPlan, slotOf, slotDate, plausible, SLOT_H, PER_DAY };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Planner = api;
 })(this);
