@@ -12,7 +12,6 @@ const utc = s => new Date(s + 'T00:00:00Z');
 const fmt = d => iso(d).split('-').reverse().join('.');
 const fmtT = d => `${fmt(d)} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const localToday = () => { const n = new Date(); return `${n.getFullYear()}-${pad(n.getMonth() + 1)}-${pad(n.getDate())}`; };
 
 // S7/S8 из файла ТО.xlsx: 360 дней и «2 года» (720 = два цикла S7, иначе S8 шёл бы отдельным заходом через 10 дней).
 // S7 — 48 ч (уточнено). shortcut: длительность S8 условная — в файле её нет, заменить нормативом
@@ -21,8 +20,11 @@ const S78_DEFAULTS = [
   { code: 'S8', name: 'ТР-2 (длительность условная)', intervalDays: 720, hours: 120, ramp: 1 },
 ];
 
+// 04.01.2027 — понедельник 1-й ISO-недели 2027, как в шаблоне «ТО план 2027» (1–3 января относятся к 53-й неделе 2026)
+const PLAN_START = '2027-01-04';
+
 const DEFAULT_PARAMS = {
-  start: localToday(),
+  start: PLAN_START, // план с 2027 года, в 2026 ТО нет
   years: 20,
   fleetSize: 142,
   places: 10,
@@ -35,7 +37,7 @@ const DEFAULT_PARAMS = {
   exchangeHours: [5, 16], // заказчик подаёт и забирает вагоны в 05:00 и 16:00
   work: { onDays: 2, offDays: 2, crews: 2, shifts: 1, startHour: 8, hours: 12 }, // сейчас: 2/2, две бригады, 08:00–20:00
   newWagonType: 'WL',
-  newWagonDate: localToday(),
+  newWagonDate: PLAN_START,
   // из файла ТО.xlsx; S0, S1 и ремонты S7+ в график не входят
   strategy: [
     { code: 'S2', name: 'Эксплуатационный сервис', intervalDays: 15, hours: 5.5, ramp: 0 },
@@ -56,6 +58,12 @@ function loadStore() {
     if (s && s.params) {
       // параметры, сохранённые до появления режима работы, получают режим по умолчанию
       if (s.params.work === undefined) s.params.work = structuredClone(DEFAULT_PARAMS.work);
+      // план начинается с 2027 года: старое начало в 2026 переводим один раз (потом дату можно менять в параметрах)
+      if (!s.start2027) {
+        if (s.params.start < '2027-01-01') s.params.start = PLAN_START;
+        if (s.params.newWagonDate < '2027-01-01') s.params.newWagonDate = PLAN_START;
+        s.start2027 = true;
+      }
       // часы подачи/уборки появились позже: по умолчанию 05:00 и 16:00, тогда и заходов до двух в сутки
       if (s.params.exchangeHours === undefined) {
         s.params.exchangeHours = [...DEFAULT_PARAMS.exchangeHours];
@@ -71,7 +79,7 @@ function loadStore() {
       return s;
     }
   } catch {}
-  return { params: structuredClone(DEFAULT_PARAMS), wagons: [], fixed: [], savedAt: null, addedS78: true };
+  return { params: structuredClone(DEFAULT_PARAMS), wagons: [], fixed: [], savedAt: null, addedS78: true, start2027: true };
 }
 function save() {
   store.savedAt = new Date().toISOString();
