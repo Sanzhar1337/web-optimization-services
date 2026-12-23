@@ -567,6 +567,14 @@ function downloadTemplate() {
 }
 
 function loadDemo() {
+  // вагоны парка из wagons-data.js (142 вагона из Excel); если файла нет — условные вагоны
+  if (Array.isArray(window.WAGONS_DATA) && window.WAGONS_DATA.length) {
+    store.wagons = structuredClone(window.WAGONS_DATA);
+    store.params.fleetSize = store.wagons.length;
+    store.fixed = [];
+    save(); replan();
+    return;
+  }
   // 142 условных вагона: 14 WG, 10 WSb, 50 WS, 68 WL; приёмка с 2020 по 2026 год
   const mix = [['WG', 14], ['WSb', 10], ['WS', 50], ['WL', 68]];
   const types = mix.flatMap(([t, n]) => Array(n).fill(t));
