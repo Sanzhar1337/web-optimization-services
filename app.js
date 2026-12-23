@@ -15,9 +15,9 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 const localToday = () => { const n = new Date(); return `${n.getFullYear()}-${pad(n.getMonth() + 1)}-${pad(n.getDate())}`; };
 
 // S7/S8 из файла ТО.xlsx: 360 дней и «2 года» (720 = два цикла S7, иначе S8 шёл бы отдельным заходом через 10 дней).
-// shortcut: длительности условные — в файле их нет, заменить нормативом
+// S7 — 48 ч (уточнено). shortcut: длительность S8 условная — в файле её нет, заменить нормативом
 const S78_DEFAULTS = [
-  { code: 'S7', name: 'ТР-1 (длительность условная)', intervalDays: 360, hours: 72, ramp: 1 },
+  { code: 'S7', name: 'ТР-1', intervalDays: 360, hours: 48, ramp: 1 },
   { code: 'S8', name: 'ТР-2 (длительность условная)', intervalDays: 720, hours: 120, ramp: 1 },
 ];
 
@@ -60,6 +60,8 @@ function loadStore() {
         for (const d of S78_DEFAULTS) if (!s.params.strategy.some(x => x.code === d.code)) s.params.strategy.push(structuredClone(d));
         s.addedS78 = true;
       }
+      // S7 сначала был с условной длительностью 72 ч; если её не меняли вручную — ставим уточнённые 48 ч
+      for (const x of s.params.strategy) if (x.code === 'S7' && x.hours === 72 && /условная/.test(x.name || '')) Object.assign(x, S78_DEFAULTS[0]);
       return s;
     }
   } catch {}
