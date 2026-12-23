@@ -31,7 +31,8 @@ const DEFAULT_PARAMS = {
   pullDays: 1,
   marginDays: 1, // заход раз в день: берём тех, кому срок до следующего захода
   weekLimit: 70, // 7 заходов по 10 вагонов, из шаблона «ТО план»
-  batchesPerWeek: 7,
+  batchesPerWeek: 14, // две подачи в сутки
+  exchangeHours: [5, 16], // заказчик подаёт и забирает вагоны в 05:00 и 16:00
   work: { onDays: 2, offDays: 2, crews: 2, shifts: 1, startHour: 8, hours: 12 }, // сейчас: 2/2, две бригады, 08:00–20:00
   newWagonType: 'WL',
   newWagonDate: localToday(),
@@ -55,6 +56,11 @@ function loadStore() {
     if (s && s.params) {
       // параметры, сохранённые до появления режима работы, получают режим по умолчанию
       if (s.params.work === undefined) s.params.work = structuredClone(DEFAULT_PARAMS.work);
+      // часы подачи/уборки появились позже: по умолчанию 05:00 и 16:00, тогда и заходов до двух в сутки
+      if (s.params.exchangeHours === undefined) {
+        s.params.exchangeHours = [...DEFAULT_PARAMS.exchangeHours];
+        if (s.params.batchesPerWeek === 7) s.params.batchesPerWeek = DEFAULT_PARAMS.batchesPerWeek;
+      }
       // S7/S8 появились позже — добавляем один раз; если потом удалите их в параметрах, вернуться не должны
       if (!s.addedS78) {
         for (const d of S78_DEFAULTS) if (!s.params.strategy.some(x => x.code === d.code)) s.params.strategy.push(structuredClone(d));
@@ -142,7 +148,8 @@ function planArgs(p, { work = p.work, size = p.fleetSize } = {}) {
     pullDays: +(p.pullDays ?? 1),
     marginDays: +(p.marginDays ?? 1),
     weekLimit: +(p.weekLimit ?? 70),
-    batchesPerWeek: +(p.batchesPerWeek ?? 7),
+    batchesPerWeek: +(p.batchesPerWeek ?? 14),
+    exchangeHours: p.exchangeHours || [],
     work: work || null,
     fixed: store.fixed.map(f => ({ ...f, date: new Date(f.date) })),
   };
@@ -188,6 +195,8 @@ function renderStats() {
     [maxGap.toFixed(1), 'макс. интервал, дн', maxGap > ruleDays],
     [maxDelay, 'макс. задержка, ч'],
     [`${plan.maxInDepot} / ${store.params.places}`, 'макс. вагонов в парке', plan.maxInDepot > store.params.places],
+    [`${Math.round(plan.workFillShare * 100)}%`, `рабочего времени в парке ≥ ${Math.min(+store.params.minFill || 8, +store.params.places)} ваг.`, plan.workFillShare < 0.9],
+    [plan.workFillAvg.toFixed(1), 'вагонов в парке в среднем (рабочее время)'],
     [(plan.groups.reduce((m, g) => m + g.size, 0) / Math.max(1, plan.groups.length)).toFixed(1), 'вагонов в заходе в среднем'],
     ...(store.params.batchesPerWeek ? [[`${plan.maxWeekBatches} / ${store.params.batchesPerWeek}`, 'заходов в неделю (макс.)']] : [[plan.avgFill.toFixed(1), 'в среднем вагонов, когда парк работает']]),
     [store.params.weekLimit ? `${plan.maxWeek} / ${store.params.weekLimit}` : plan.maxWeek, 'макс. вагонов на ТО за неделю', store.params.weekLimit > 0 && plan.maxWeek > store.params.weekLimit],
@@ -212,7 +221,8 @@ function inDepot(x) {
   const list = [];
   for (const e of plan.events) {
     if (e.slot > x) break; // события идут по времени
-    if (x < e.slot + e.dur) list.push({ id: e.wagon, type: e.wtype, e, until: e.slot + e.dur });
+    // после ТО вагон стоит до уборки (заказчик забирает в часы подачи) или до следующего захода
+    if (x < (e.out ?? e.slot + e.dur)) list.push({ id: e.wagon, type: e.wtype, e, until: e.out ?? e.slot + e.dur, done: x >= e.slot + e.dur });
   }
   list.sort((a, b) => (b.type === 'WG') - (a.type === 'WG'));
   return list;
@@ -237,7 +247,7 @@ function renderDepot() {
     : 'Парк пуст');
   const slots = cars.map(c => {
     const { type, num } = carLabel(c.id, c.type);
-    const what = `<span class="to" style="background:${toColor(c.e.code)}">${esc(c.e.code)}</span>`;
+    const what = `<span class="to" style="background:${toColor(c.e.code)}">${esc(c.e.code)}${c.done ? ' ✓' : ''}</span>${c.done ? ' ждёт уборки' : ''}`;
     return `<div class="place" title="${esc(c.id)}"><div class="car" style="--c:${typeColor(type)}"><b>${esc(type)}</b><span>${esc(num)}</span></div>
       <div class="cap">${what}<br>до ${fmtT(sd(c.until))}</div></div>`;
   });
@@ -635,7 +645,8 @@ function fillParams(p) {
   f.pullDays.value = p.pullDays ?? 1;
   f.marginDays.value = p.marginDays ?? 1;
   f.weekLimit.value = p.weekLimit ?? 70;
-  f.batchesPerWeek.value = p.batchesPerWeek ?? 7;
+  f.batchesPerWeek.value = p.batchesPerWeek ?? 14;
+  f.exchangeHours.value = (p.exchangeHours || []).join(', ');
   const w = normWork(p.work || { onDays: 1, offDays: 0, crews: 1, shifts: 1, startHour: 0, hours: 24 });
   for (const [k, n] of Object.entries(WORK_FIELDS)) f[n].value = w[k];
   f.workPreset.value = String(WORK_PRESETS.findIndex(x => sameWork(x.work, w)));
@@ -661,6 +672,7 @@ $('#params').addEventListener('close', () => {
   if (!strategy.some(s => s.intervalDays > 0)) return alert('Хотя бы у одного вида ТО должна быть периодичность больше 0. Изменения не применены.');
   store.params = {
     start: f.start.value, years: +f.years.value, fleetSize: +f.fleetSize.value, places: +f.places.value, minFill: +f.minFill.value, pullDays: +f.pullDays.value, marginDays: +f.marginDays.value, weekLimit: +f.weekLimit.value, batchesPerWeek: +f.batchesPerWeek.value,
+    exchangeHours: [...new Set(f.exchangeHours.value.split(/[ ,;]+/).filter(Boolean).map(Number).filter(h => Number.isInteger(h) && h >= 0 && h <= 23))].sort((a, b) => a - b),
     work: Object.fromEntries(Object.entries(WORK_FIELDS).map(([k, n]) => [k, +f[n].value])),
     needWG: f.needWG.checked, newWagonType: f.newWagonType.value, newWagonDate: f.newWagonDate.value, strategy,
   };

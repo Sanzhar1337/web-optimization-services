@@ -95,6 +95,16 @@ assert.strictEqual(p.maxWG, 1);
 assert.ok(p.maxInDepot <= 10);
 const starts = new Set(p.events.map(e => e.slot));
 assert.strictEqual(starts.size, p.groups.length); // все ТО начинаются только в моменты заходов
+assert.ok(p.events.every(e => e.out >= e.slot + e.dur), 'вагон не уходит раньше конца ТО');
+
+// 13а. Парк размером с реальный (150 вагонов, 16 WG): в рабочее время в парке 8+ вагонов
+const fleet150 = Array.from({ length: 150 }, (_, i) => ({
+  id: `F${i}`, type: i < 16 ? 'WG' : 'WL', accepted: new Date(start.getTime() - ((i * 37) % 180) * 864e5),
+}));
+p = buildPlan({ wagons: fleet150, strategy: [S2, S3, S4, S6], start, years: 1, places: 10, minFill: 10, pullDays: 1, marginDays: 1, batchesPerWeek: 7, weekLimit: 70,
+  work: { onDays: 2, offDays: 2, crews: 2, startHour: 8, hours: 12 } });
+assert.ok(p.workFillShare > 0.95, `парк в рабочее время заполнен до 8+ только ${(p.workFillShare * 100).toFixed(0)}% времени`);
+assert.ok(p.maxInDepot <= 10 && p.maxWG <= 1);
 
 // 14. Плавный рост: 12 вагонов, которым одновременно пора на S4; S4 не больше «прошлая неделя + 2»
 const S4r = { ...S4, ramp: 2 };
@@ -133,6 +143,22 @@ assert.deepStrictEqual([9, 21, 24 + 9, 2 * 24 + 21].map(h => [p.shiftOf(h), p.cr
 p = buildPlan({ wagons: fleet42, strategy: [S2, S3], start: mon, years: 0.3, needWG: false, work: { onDays: 5, offDays: 2, crews: 1, startHour: 8, hours: 8 } });
 assert.ok(p.events.every(e => Math.floor(e.slot / D) % 7 < 5));
 assert.strictEqual(p.workHoursWeek, 40);
+
+// 17. Подача и уборка вагонов заказчиком только в 05:00 и 16:00; бригада работает 08:00–20:00
+p = buildPlan({ wagons: fleet150, strategy: [S2, S3, S4, S6], start: mon, years: 0.5, places: 10, minFill: 10, pullDays: 1, marginDays: 1,
+  batchesPerWeek: 14, weekLimit: 0, work: { onDays: 2, offDays: 2, crews: 2, startHour: 8, hours: 12 }, exchangeHours: [5, 16] });
+const hourOf = x => x % D;
+assert.ok(p.events.every(e => [5, 16].includes(hourOf(e.slot))), 'вагоны подают только в 05:00 и 16:00');
+assert.ok(p.events.filter(e => e.out < p.slots).every(e => e.out >= e.slot + e.dur && [5, 16].includes(hourOf(e.out))), 'увозят только в 05:00 и 16:00, после конца ТО'); // уборка за горизонтом плана не считается
+// S2 (6 ч), поданный в 16:00: 16–20 и 08–10 следующего дня → готов в 10:00, увозят в 16:00
+const s2eve = p.events.find(e => e.code === 'S2' && hourOf(e.slot) === 16);
+assert.strictEqual(s2eve.dur, 18);
+assert.strictEqual(s2eve.out - s2eve.slot, 24);
+// S2, поданный в 05:00: 08–14 → готов в 14:00, увозят в 16:00 того же дня
+const s2morn = p.events.find(e => e.code === 'S2' && hourOf(e.slot) === 5);
+assert.strictEqual(s2morn.out - s2morn.slot, 11);
+assert.ok(p.workFillShare > 0.9, `парк заполнен до 8+ только ${(p.workFillShare * 100).toFixed(0)}% рабочего времени`);
+assert.ok(p.maxInDepot <= 10 && p.maxWG <= 1);
 
 // 11. Недели для экспорта: ISO-недели, как в шаблоне «ТО план 2027» (52 недели, 1-я неделя с 4 января)
 const X = require('./export.js');

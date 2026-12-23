@@ -23,7 +23,9 @@
   //           друг за другом со сдвигом на onDays (2/2 и 2 бригады = каждый день); shifts смен подряд по hours часов
   //           начиная с startHour (2 смены по 12 ч = круглосуточно), на каждую смену свой набор из crews бригад.
   //           Цикл отсчитывается от понедельника недели начала плана (5/2 = пн–пт). Не задан — круглосуточно.
-  function buildPlan({ wagons, strategy, start, years, fixed = [], places = 10, needWG = true, minFill = 0, pullDays = 0, marginDays = 0, weekLimit = 0, batchesPerWeek = 0, work = null }) {
+  // exchangeHours: [5, 16] — заказчик подаёт и забирает вагоны только в эти часы: заход только в час подачи,
+  //           вагон уходит в первую уборку после окончания своего ТО. ТО идёт в рабочие часы бригады.
+  function buildPlan({ wagons, strategy, start, years, fixed = [], places = 10, needWG = true, minFill = 0, pullDays = 0, marginDays = 0, weekLimit = 0, batchesPerWeek = 0, work = null, exchangeHours = [] }) {
     const slots = Math.round(years * 365.25) * PER_DAY;
     const cal = calendar(work, start, slots);
     const pull = Math.round(pullDays * PER_DAY);
@@ -42,7 +44,9 @@
     const weekOff = cal.weekOff;
     const weekUsed = new Uint16Array(Math.ceil((slots + weekOff) / WEEK) + 1);
     const weekBatches = new Uint16Array(weekUsed.length), dayBatches = new Uint8Array(weekUsed.length * 7);
-    const batchesPerDay = Math.ceil(batchesPerWeek / 7);
+    const exch = new Set(exchangeHours.map(h => Math.round(+h / SLOT_H) % PER_DAY));
+    const isExchange = x => exch.size === 0 || exch.has((x + weekOff) % PER_DAY);
+    const batchesPerDay = exch.size ? Math.min(exch.size, Math.max(1, Math.ceil(batchesPerWeek / 7))) : Math.ceil(batchesPerWeek / 7); // не больше подач в сутки
     // Плавный рост (ramp > 0): за неделю вида ТО не больше, чем на прошлой неделе + ramp.
     // Давно не делали (0 на прошлой неделе) — начинаем с ramp и наращиваем, чтобы бригада привыкла к нагрузке.
     const weekType = types.map(() => new Uint16Array(weekUsed.length));
@@ -112,21 +116,29 @@
 
     const inside = new Set(); // вагоны в парке
     let power = null;         // WG, который сейчас в парке на своём ТО (в парке не больше одного WG)
-    let maxInDepot = 0, maxWG = 0, busySlots = 0, filledSum = 0;
+    let maxInDepot = 0, maxWG = 0, busySlots = 0, filledSum = 0, workSlots = 0, workFull = 0, workSum = 0;
 
     for (let x = 0; x < slots; x++) {
-      // закончил ТО — уходит; WG тоже уходит сразу, на питании не остаётся
-      for (const s of inside) if (s.free <= x) { inside.delete(s); if (s === power) power = null; }
-      const open = cal.work[x] === 1 && batchOk(x); // можно начинать ТО: рабочий час и заход разрешён
-      if (!open && !fixedSlots.has(x)) { // ничего не начинается — только учёт и уход WG
-        tally();
+      // можно подавать вагоны: час подачи (если задан) или рабочий час, и лимит заходов не исчерпан
+      const open = (exch.size ? isExchange(x) : cal.work[x] === 1) && batchOk(x);
+      // закончил ТО — уходит: при заданных часах подачи — в ближайшую уборку, в режиме заходов — к следующему заходу
+      const leaveNow = exch.size ? isExchange(x) : !batchesPerWeek || open;
+      if (leaveNow) for (const s of inside) if (s.free <= x) {
+        inside.delete(s);
+        if (s === power) power = null;
+        s.ev.out = x; // фактический уход из парка (может быть позже конца ТО)
+      }
+      if (!open && !fixedSlots.has(x)) { // ничего не начинается — только учёт
+        tally(x);
         continue;
       }
       const startJob = (s, t, due, isFixed, deferred = false) => {
-        events.push({
+        s.ev = {
           idx: events.length, wagon: s.id, wtype: s.type, code: t.code, level: t.level,
           slot: x, dur: cal.endOf(x, t.dur) - x, work: t.dur, due, delay: Math.max(0, x - due), early: Math.max(0, due - x), gap: x - s.prev, fixed: isFixed, deferred,
-        });
+        };
+        s.ev.out = cal.endOf(x, t.dur); // уточняется при уходе
+        events.push(s.ev);
         for (let i = 0; i <= t.level; i++) s.last[i] = x;
         s.prev = x;
         s.free = cal.endOf(x, t.dur);
@@ -159,11 +171,13 @@
       // WG, попавший в очередь только благодаря своему увеличенному запасу, один заход не открывает
       if (!inside.size && due.every(q => q.s.wg && q.first > x + margin)) due.length = 0;
       const opening = inside.size === 0 && due.length > 0;
+      // в режиме заходов парк добирается до minFill каждый рабочий день, даже если ни у кого не подошёл срок
+      const wantFill = !!batchesPerWeek && inside.size < minFill;
 
       const before = events.length;
       // 3. сначала WG — заход идёт с генераторным вагоном на его ТО
       let noWGForBatch = false;
-      if ((due.length || inside.size) && needWG && hasWG && !power && open) {
+      if ((due.length || inside.size || wantFill) && needWG && hasWG && !power && open) {
         // WG со сроком нет — берём WG с ближайшим сроком, но не раньше чем за «допуск + запас»:
         // гнать WG на лишнее ТО ради захода бессмысленно, тогда заход идёт без WG
         const reach = x + pull + margin + maxDur;
@@ -181,13 +195,18 @@
           const r = recheck(q, x, true);
           if (r && (q.s === power || room() > 0) && weekOk(x, false)) startJob(r.s, r.t, r.due, false, r.deferred);
         }
-        // 4. парк недозаполнен — подтягиваем ближайшие ТО раньше срока: в режиме заходов только в момент захода,
-        // иначе и пока парк работает (вагон на 48 ч ТО не должен стоять почти один)
-        if ((due.length || (inside.size && !batchesPerWeek)) && inside.size < minFill) {
-          const pool = st.filter(s => available(s) && !(needWG && s.wg)).map(s => pick(s, x, pull, false)).filter(Boolean).sort((a, b) => a.first - b.first);
+        // 4. парк недозаполнен — подтягиваем ближайшие ТО раньше срока (не раньше чем за pullDays):
+        // в режиме заходов — в момент захода, иначе и пока парк работает
+        if ((due.length || wantFill || (inside.size && !batchesPerWeek)) && inside.size < minFill) {
+          // добор до minFill в режиме заходов: годится любой вагон со сроком в пределах цикла младшего ТО —
+          // заполненный парк важнее, чем лишние ТО раньше срока
+          const fillWin = wantFill ? Math.max(pull, types[0].interval) : pull;
+          // вид ТО выбираем как на дату срока самого вагона — окно добора не должно превращать S2 в ранний S3/S4
+          const asDue = s => pick(s, Math.max(x, firstDue(s)), pull, true);
+          const pool = st.filter(s => available(s) && !(needWG && s.wg) && firstDue(s) <= x + fillWin).map(asDue).filter(Boolean).sort((a, b) => a.first - b.first);
           for (const q of pool) {
             if (inside.size >= Math.min(minFill, places) || !weekOk(x, true)) break;
-            const r = recheck(q, x, false);
+            const r = capped(q.t.level, x) ? asDue(q.s) : q;
             if (r) startJob(r.s, r.t, r.due, false, r.deferred);
           }
         }
@@ -196,10 +215,11 @@
       if (batchesPerWeek ? started > 0 : opening && inside.size) groups.push({ slot: x, size: batchesPerWeek ? started : inside.size, noWG: needWG && hasWG && !power });
       if (batchesPerWeek && started) { dayBatches[Math.floor((x + weekOff) / PER_DAY)]++; weekBatches[Math.floor((x + weekOff) / WEEK)]++; }
 
-      tally();
+      tally(x);
     }
 
-    function tally() {
+    function tally(x) {
+      if (cal.work[x] === 1) { workSlots++; workSum += inside.size; if (inside.size >= Math.min(minFill, places)) workFull++; }
       if (inside.size) {
         busySlots++;
         filledSum += inside.size;
@@ -213,7 +233,8 @@
     return {
       events, groups, slots, types, start, perDay: PER_DAY, slotHours: SLOT_H,
       maxGap: types.length ? types[0].interval : 0, maxInDepot, maxWG, hasWG,
-      maxWeek: Math.max(0, ...weekUsed), maxWeekBatches: Math.max(0, ...weekBatches), avgFill: busySlots ? filledSum / busySlots : 0,
+      maxWeek: Math.max(0, ...weekUsed), maxWeekBatches: Math.max(0, ...weekBatches),
+      workFillAvg: workSlots ? workSum / workSlots : 0, workFillShare: workSlots ? workFull / workSlots : 0, avgFill: busySlots ? filledSum / busySlots : 0,
       crewOf: cal.crewOf, shiftOf: cal.shiftOf, shifts: cal.shifts, workHoursWeek: cal.workHoursWeek, crewHoursWeek: cal.crewHoursWeek,
     };
   }

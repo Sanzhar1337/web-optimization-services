@@ -245,7 +245,8 @@
       <label>Можно делать ТО раньше срока, дней<input type="number" name="pullDays" min="0" step="any" required></label>
       <label>Запас до срока, дней<input type="number" name="marginDays" min="0" step="any" required></label>
       <label>Лимит вагонов на ТО в неделю (0 — без лимита)<input type="number" name="weekLimit" min="0" required></label>
-      <label>Заходов в неделю, не больше 1 в день (0 — дозаполнять парк в любой момент)<input type="number" name="batchesPerWeek" min="0" required></label>
+      <label>Заходов в неделю (0 — дозаполнять парк в любой момент)<input type="number" name="batchesPerWeek" min="0" required></label>
+      <label>Подача и уборка вагонов, часы через запятую (пусто — в любой рабочий час)<input name="exchangeHours" placeholder="5, 16"></label>
       <label>Тип новых вагонов<select name="newWagonType"><option>WG</option><option>WL</option><option>WS</option><option>WSb</option></select></label>
       <label>Дата приёмки новых вагонов<input type="date" name="newWagonDate" required></label>
     </div>
