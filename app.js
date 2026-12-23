@@ -39,7 +39,7 @@ const DEFAULT_PARAMS = {
 };
 
 let store = loadStore();
-let plan = null, tab = 'depot', view = 'month', year = null, month = null, depotSlot = null;
+let plan = null, tab = 'depot', view = 'month', year = null, depotSlot = null;
 
 function loadStore() {
   try {
@@ -235,49 +235,98 @@ function renderDepot() {
     + '</tbody>';
 }
 
+// «График ТО»: масштаб неделя / месяц / квартал / год. gDate — любая дата внутри показываемого периода.
+const GANTT_VIEWS = { week: 'Неделя', month: 'Месяц', quarter: 'Квартал', year: 'Год' };
+const WEEKDAYS = ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'];
+const addDays = (d, n) => new Date(d.getTime() + n * DAY);
+const mondayOf = d => addDays(utc(iso(d)), -((d.getUTCDay() + 6) % 7));
+function ganttPeriod(view, d) {
+  const y = d.getUTCFullYear(), m = d.getUTCMonth(), cols = [];
+  const weeks = (from, to) => { for (let a = mondayOf(from); a < to; a = addDays(a, 7)) cols.push({ a, b: addDays(a, 7), week: true }); };
+  if (view === 'week') { const a = mondayOf(d); for (let i = 0; i < 7; i++) cols.push({ a: addDays(a, i), b: addDays(a, i + 1) }); }
+  else if (view === 'month') { for (let a = new Date(Date.UTC(y, m, 1)); a.getUTCMonth() === m; a = addDays(a, 1)) cols.push({ a, b: addDays(a, 1) }); }
+  else if (view === 'quarter') { const q = Math.floor(m / 3); weeks(new Date(Date.UTC(y, q * 3, 1)), new Date(Date.UTC(y, q * 3 + 3, 1))); }
+  else { const a = PlanExport.week1Monday(y), b = PlanExport.week1Monday(y + 1); for (let c = a; c < b; c = addDays(c, 7)) cols.push({ a: c, b: addDays(c, 7), week: true }); }
+  return cols;
+}
+const shiftPeriod = (view, d, dir) => {
+  if (view === 'week') return addDays(d, 7 * dir);
+  const step = { month: 1, quarter: 3, year: 12 }[view];
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + step * dir, view === 'year' ? 15 : 1));
+};
+let gView = 'month', gDate = null;
+
 function renderGantt() {
-  const first = iso(plan.start).slice(0, 7), last = iso(sd(plan.slots - 1)).slice(0, 7);
-  if (!month) month = iso(sd(depotSlot)).slice(0, 7);
-  month = month < first ? first : month > last ? last : month;
-  const [y, m] = month.split('-').map(Number), y0 = +first.slice(0, 4), y1 = +last.slice(0, 4);
+  const pStart = plan.start, pEnd = sd(plan.slots);
+  if (!gDate) gDate = sd(depotSlot);
+  gDate = gDate < pStart ? pStart : gDate >= pEnd ? addDays(pEnd, -1) : gDate;
+  const cols = ganttPeriod(gView, gDate);
+  const y = gDate.getUTCFullYear(), m = gDate.getUTCMonth();
+
+  document.querySelectorAll('#ganttView button').forEach(b => b.setAttribute('aria-selected', b.dataset.gview === gView));
+  const y0 = pStart.getUTCFullYear(), y1 = addDays(pEnd, -1).getUTCFullYear();
   $('#yearSel').innerHTML = Array.from({ length: y1 - y0 + 1 }, (_, i) => y0 + i).map(v => `<option ${v === y ? 'selected' : ''}>${v}</option>`).join('');
-  // месяцы вне горизонта плана недоступны
-  $('#monthSel').innerHTML = MONTH_NAMES.map((n, i) => {
-    const k = `${y}-${pad(i + 1)}`;
-    return `<option value="${i + 1}" ${i + 1 === m ? 'selected' : ''} ${k < first || k > last ? 'disabled' : ''}>${n}</option>`;
-  }).join('');
-  $('#prevMonth').disabled = month <= first;
-  $('#nextMonth').disabled = month >= last;
+  const inPlan = (a, b) => b > pStart && a < pEnd; // период пересекается с горизонтом плана
+  $('#monthSel').hidden = !['week', 'month'].includes(gView);
+  $('#monthSel').innerHTML = MONTH_NAMES.map((n, i) => `<option value="${i}" ${i === m ? 'selected' : ''} ${inPlan(new Date(Date.UTC(y, i, 1)), new Date(Date.UTC(y, i + 1, 1))) ? '' : 'disabled'}>${n}</option>`).join('');
+  $('#quarterSel').hidden = gView !== 'quarter';
+  $('#quarterSel').innerHTML = ['I', 'II', 'III', 'IV'].map((n, q) => `<option value="${q}" ${q === Math.floor(m / 3) ? 'selected' : ''} ${inPlan(new Date(Date.UTC(y, q * 3, 1)), new Date(Date.UTC(y, q * 3 + 3, 1))) ? '' : 'disabled'}>${n} квартал</option>`).join('');
+  $('#prevMonth').disabled = cols[0].a <= pStart;
+  $('#nextMonth').disabled = cols[cols.length - 1].b >= pEnd;
+  $('#periodLabel').textContent = gView === 'week' ? `${fmt(cols[0].a)} — ${fmt(addDays(cols[6].b, -1))}` : '';
   $('#toLegend').innerHTML = plan.types.map(t => `<span><i style="background:${toColor(t.code)}"></i>${esc(t.code)}</span>`).join('')
     + '<span><i style="background:repeating-linear-gradient(45deg,#fde2e3 0 3px,#fff 3px 6px);border:1px solid #f3b3b6"></i>WG после ТО даёт питание</span>'
     + '<span><i style="outline:2px solid #111;outline-offset:-2px"></i>корректировка</span>';
 
-  const m0 = utc(month + '-01'), m1 = new Date(Date.UTC(m0.getUTCFullYear(), m0.getUTCMonth() + 1, 1));
-  const days = Math.round((m1 - m0) / DAY);
-  const x0 = Planner.slotOf(m0, plan.start), x1 = Planner.slotOf(m1, plan.start);
-  const dayOf = x => Math.floor((x - x0) / plan.perDay);
-  const cells = new Map(); // вагон -> [день] = { e | power }
-  const put = (id, day, v) => { if (day < 0 || day >= days) return; if (!cells.has(id)) cells.set(id, []); const r = cells.get(id); if (!r[day] || v.e) r[day] = v; };
+  // столбцы в слотах плана
+  const xs = cols.map(c => [Planner.slotOf(c.a, plan.start), Planner.slotOf(c.b, plan.start)]);
+  const x0 = xs[0][0], x1 = xs[xs.length - 1][1];
+  const colsOf = (from, to) => { const r = []; xs.forEach(([a, b], i) => { if (from < b && to > a) r.push(i); }); return r; };
+  const cells = new Map(); // вагон -> [столбец] = { starts: [события], cover: событие, power }
+  const cell = (id, i) => { if (!cells.has(id)) cells.set(id, []); const r = cells.get(id); return r[i] || (r[i] = { starts: [] }); };
   for (const e of plan.events) {
     if (e.slot + e.dur <= x0) continue;
     if (e.slot >= x1) break;
-    for (let x = e.slot; x < e.slot + e.dur; x++) put(e.wagon, dayOf(x), { e, first: x === e.slot || dayOf(x) === 0 });
+    for (const i of colsOf(e.slot, e.slot + e.dur)) {
+      const c = cell(e.wagon, i);
+      if (e.slot >= xs[i][0] && e.slot < xs[i][1]) c.starts.push(e);
+      if (!c.cover || e.level > c.cover.level) c.cover = e;
+    }
   }
   for (const p of plan.standby) {
     if (p.to <= x0 || p.from >= x1) continue;
-    for (let x = Math.max(p.from, x0); x < Math.min(p.to, x1); x++) put(p.wagon, dayOf(x), { power: true });
+    for (const i of colsOf(p.from, p.to)) cell(p.wagon, i).power = true;
   }
-  const head = `<thead><tr><th>Вагон</th>${Array.from({ length: days }, (_, i) => `<th>${i + 1}</th>`).join('')}</tr></thead>`;
+
+  // шапка: для недель — строка месяцев (неделя относится к месяцу своего четверга) и номера недель
+  let head = '<thead>';
+  if (cols[0].week) {
+    const groups = [];
+    for (const c of cols) { const mm = addDays(c.a, 3).getUTCMonth(); const g = groups[groups.length - 1]; if (g && g.m === mm) g.n++; else groups.push({ m: mm, n: 1 }); }
+    head += `<tr><th rowspan="2">Вагон</th>${groups.map(g => `<th colspan="${g.n}">${MONTHS[g.m]}</th>`).join('')}</tr><tr>`;
+    // ISO-номер недели: год недели — год её четверга
+    const isoWeek = c => Math.round((c.a - PlanExport.week1Monday(addDays(c.a, 3).getUTCFullYear())) / (7 * DAY)) + 1;
+    head += cols.map(c => `<th title="${fmt(c.a)} — ${fmt(addDays(c.b, -1))}">${isoWeek(c)}</th>`).join('');
+  } else {
+    head += '<tr><th>Вагон</th>' + cols.map(c => {
+      const wd = WEEKDAYS[(c.a.getUTCDay() + 6) % 7], off = (c.a.getUTCDay() + 6) % 7 >= 5 ? ' class="wkend"' : '';
+      return gView === 'week' ? `<th${off}>${wd} ${fmt(c.a).slice(0, 5)}</th>` : `<th${off} title="${wd}, ${fmt(c.a)}">${c.a.getUTCDate()}</th>`;
+    }).join('');
+  }
+  head += '</tr></thead>';
+
   const body = fleet().map(f => {
     const row = cells.get(f.id) || [];
-    return `<tr><td><span class="tchip" style="--c:${typeColor(f.type)}">${f.type}</span>${esc(f.id)}</td>${Array.from({ length: days }, (_, i) => {
+    return `<tr><td><span class="tchip" style="--c:${typeColor(f.type)}">${f.type}</span>${esc(f.id)}</td>${cols.map((col, i) => {
       const c = row[i];
-      if (!c) return '<td></td>';
-      if (c.power) return '<td class="pw" title="WG дежурит как источник питания">⚡</td>';
-      const e = c.e, tip = `${e.code}: ${fmtT(sd(e.slot))} — ${fmtT(sd(e.slot + e.dur))}; интервал ${(e.gap / plan.perDay).toFixed(1)} дн.${e.delay ? `; задержка ${e.delay * plan.slotHours} ч` : ''}${e.fixed ? '; корректировка' : ''}`;
-      return `<td class="ev${e.fixed ? ' fx' : ''}" data-ev="${e.idx}" title="${esc(tip)}" style="background:${toColor(e.code)}">${c.first ? esc(e.code) : ''}</td>`;
+      if (!c || (!c.cover && c.power)) return c ? '<td class="pw" title="WG после ТО даёт питание">⚡</td>' : '<td></td>';
+      const e = c.starts[0] || c.cover;
+      const tip = (c.starts.length ? c.starts : [c.cover]).map(e => `${e.code}: ${fmtT(sd(e.slot))} — ${fmtT(sd(e.slot + e.dur))}; интервал ${(e.gap / plan.perDay).toFixed(1)} дн.${e.delay ? `; задержка ${Math.round(e.delay * plan.slotHours)} ч` : ''}${e.fixed ? '; корректировка' : ''}`).join('\n');
+      const text = c.starts.map(e => esc(e.code)).join('/') + (gView === 'week' && c.starts.length ? ` <small>${pad(sd(c.starts[0].slot).getUTCHours())}:00</small>` : '');
+      return `<td class="ev${c.starts.some(e => e.fixed) ? ' fx' : ''}" data-ev="${e.idx}" title="${esc(tip)}" style="background:${toColor(c.cover.code)}">${text}</td>`;
     }).join('')}</tr>`;
   }).join('');
+  $('#gantt').className = `v-${gView}`;
   $('#gantt').innerHTML = head + `<tbody>${body}</tbody>`;
 }
 
@@ -619,12 +668,14 @@ $('#workPreset').onchange = e => {
 };
 $('#viewSeg').onclick = e => { if (e.target.dataset.view) { view = e.target.dataset.view; render(); } };
 $('#year').onchange = e => { year = +e.target.value; render(); };
-// выбор месяца: стрелки и отдельные списки; выход за горизонт плана прижимается к его краю (renderGantt)
-const setMonth = (y, m) => { const d = new Date(Date.UTC(y, m - 1, 1)); month = iso(d).slice(0, 7); render(); };
-$('#monthSel').onchange = e => setMonth(+$('#yearSel').value, +e.target.value);
-$('#yearSel').onchange = e => setMonth(+e.target.value, +$('#monthSel').value);
-$('#prevMonth').onclick = () => { const [y, m] = month.split('-').map(Number); setMonth(y, m - 1); };
-$('#nextMonth').onclick = () => { const [y, m] = month.split('-').map(Number); setMonth(y, m + 1); };
+// масштаб и период «Графика ТО»; выход за горизонт плана прижимается к его краю (renderGantt)
+$('#ganttView').onclick = e => { if (e.target.dataset.gview) { gView = e.target.dataset.gview; render(); } };
+const setPeriod = d => { gDate = d; render(); };
+$('#monthSel').onchange = e => setPeriod(new Date(Date.UTC(+$('#yearSel').value, +e.target.value, 1)));
+$('#quarterSel').onchange = e => setPeriod(new Date(Date.UTC(+$('#yearSel').value, +e.target.value * 3, 1)));
+$('#yearSel').onchange = e => setPeriod(new Date(Date.UTC(+e.target.value, gView === 'year' ? 5 : gDate.getUTCMonth(), gView === 'year' ? 15 : 1)));
+$('#prevMonth').onclick = () => setPeriod(shiftPeriod(gView, gDate, -1));
+$('#nextMonth').onclick = () => setPeriod(shiftPeriod(gView, gDate, 1));
 const setSlot = x => { depotSlot = Math.min(plan.slots - 1, Math.max(0, x)); render(); };
 $('#prevSlot').onclick = () => setSlot(depotSlot - 1);
 $('#nextSlot').onclick = () => setSlot(depotSlot + 1);

@@ -68,9 +68,14 @@
   td:first-child, th:first-child { text-align:left; }
   tr.total td { font-weight:700; background:#f7f9fb; }
   #gantt td, #gantt th { padding:0; min-width:26px; width:26px; height:22px; text-align:center; font-size:10px; }
-  #gantt td:first-child, #gantt th:first-child { width:auto; padding:0 8px; position:sticky; left:0; background:#fff; z-index:2; font-size:12px; }
-  #gantt th:first-child { background:#f2f5f9; z-index:3; }
+  #gantt tbody td:first-child, #gantt thead tr:first-child th:first-child { width:auto; padding:0 8px; position:sticky; left:0; background:#fff; z-index:2; font-size:12px; }
+  #gantt thead tr:first-child th:first-child { background:#f2f5f9; z-index:3; }
   #gantt td.ev { color:#fff; font-weight:700; cursor:pointer; }
+  #gantt.v-week td, #gantt.v-week th { min-width:92px; width:92px; font-size:11px; }
+  #gantt.v-week td small { font-weight:400; opacity:.9; }
+  #gantt.v-quarter td, #gantt.v-quarter th { min-width:44px; width:44px; }
+  #gantt th.wkend { color:#c62828; }
+  #gantt thead tr:nth-child(2) th { top:23px; } /* вторая строка шапки (номера недель) прилипает под строкой месяцев */
   #gantt td.fx { outline:2px solid #111; outline-offset:-2px; }
   #gantt td.pw { background:repeating-linear-gradient(45deg,#fde2e3 0 4px,#fff 4px 8px); color:#a3222a; }
   .tchip { display:inline-block; font-size:10px; font-weight:700; padding:0 4px; border-radius:3px; color:#173017; background:var(--c); margin-right:4px; }
@@ -160,11 +165,19 @@
 
       <section class="card" data-panel="gantt">
         <div class="bar">
+          <div class="tabs" id="ganttView">
+            <button data-gview="week">Неделя</button>
+            <button data-gview="month">Месяц</button>
+            <button data-gview="quarter">Квартал</button>
+            <button data-gview="year">Год</button>
+          </div>
           <div class="monthpick">
-            <button id="prevMonth" title="Предыдущий месяц" aria-label="Предыдущий месяц">◀</button>
+            <button id="prevMonth" title="Предыдущий период" aria-label="Предыдущий период">◀</button>
             <select id="monthSel" aria-label="Месяц"></select>
+            <select id="quarterSel" aria-label="Квартал"></select>
             <select id="yearSel" aria-label="Год"></select>
-            <button id="nextMonth" title="Следующий месяц" aria-label="Следующий месяц">▶</button>
+            <button id="nextMonth" title="Следующий период" aria-label="Следующий период">▶</button>
+            <span class="hint" id="periodLabel"></span>
           </div>
           <div class="legend" id="toLegend"></div>
         </div>
