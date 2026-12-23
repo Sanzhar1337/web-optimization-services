@@ -1,6 +1,6 @@
 // Планировщик ТО вагонов: симуляция шагами по 1 часу на весь горизонт.
 // Парк работает заходами: не больше `places` вагонов одновременно, среди них ровно один генераторный WG,
-// который приходит на своё ТО и остаётся источником питания, пока в парке есть другие вагоны.
+// который приходит на своё ТО вместе с заходом и уходит, как только его ТО закончено.
 // Заходы (`batchesPerWeek` > 0): вагоны заходят партиями — не больше одного захода в день и `batchesPerWeek` в неделю;
 // в заход берутся все, кому пора, и до `minFill` добираются ближайшие по сроку (не раньше чем за `pullDays` дней).
 // Без заходов (0) парк дозаполняется в любой момент, пока работает.
@@ -35,7 +35,7 @@
       dur: Math.max(1, Math.ceil(+s.hours / SLOT_H)),
       ramp: Math.max(0, Math.round(+s.ramp || 0)),
     }));
-    const events = [], standby = [], groups = [];
+    const events = [], groups = [];
     // Лимит вагонов в календарную неделю (пн–вс). Ранние ТО (для заполнения парка) расходуют лимит
     // равномерно по неделе, чтобы к концу недели осталось место тем, кому ТО действительно пора.
     const WEEK = 7 * PER_DAY;
@@ -111,25 +111,18 @@
     };
 
     const inside = new Set(); // вагоны в парке
-    let power = null;         // WG, который даёт питание
-    let maxInDepot = 0, maxWG = 0, noWGSlots = 0, busySlots = 0, filledSum = 0;
+    let power = null;         // WG, который сейчас в парке на своём ТО (в парке не больше одного WG)
+    let maxInDepot = 0, maxWG = 0, busySlots = 0, filledSum = 0;
 
     for (let x = 0; x < slots; x++) {
-      for (const s of inside) if (s !== power && s.free <= x) inside.delete(s);
+      // закончил ТО — уходит; WG тоже уходит сразу, на питании не остаётся
+      for (const s of inside) if (s.free <= x) { inside.delete(s); if (s === power) power = null; }
       const open = cal.work[x] === 1 && batchOk(x); // можно начинать ТО: рабочий час и заход разрешён
       if (!open && !fixedSlots.has(x)) { // ничего не начинается — только учёт и уход WG
-        tally(x, 0);
+        tally();
         continue;
       }
-      // в парке ровно один WG: если другому WG пора на ТО, а текущий своё закончил — они меняются
-      if (power && power.free <= x && open && st.some(s => s.wg && s !== power && !inside.has(s) && s.free <= x && x >= s.acc && pick(s, x, pull, true))) {
-        if (power.free < x) standby.push({ wagon: power.id, from: power.free, to: x });
-        inside.delete(power);
-        power = null;
-      }
-
       const startJob = (s, t, due, isFixed, deferred = false) => {
-        if (s === power && s.free < x) standby.push({ wagon: s.id, from: s.free, to: x });
         events.push({
           idx: events.length, wagon: s.id, wtype: s.type, code: t.code, level: t.level,
           slot: x, dur: cal.endOf(x, t.dur) - x, work: t.dur, due, delay: Math.max(0, x - due), early: Math.max(0, due - x), gap: x - s.prev, fixed: isFixed, deferred,
@@ -168,23 +161,25 @@
       const opening = inside.size === 0 && due.length > 0;
 
       const before = events.length;
-      // 3. сначала WG — без него заход не начинаем
+      // 3. сначала WG — заход идёт с генераторным вагоном на его ТО
+      let noWGForBatch = false;
       if ((due.length || inside.size) && needWG && hasWG && !power && open) {
-        // нет WG со сроком — берём WG с ближайшим сроком и делаем его ТО раньше
-        const wg = st.filter(s => s.wg && available(s) && firstDue(s) < Infinity).sort((a, b) => firstDue(a) - firstDue(b))[0];
+        // WG со сроком нет — берём WG с ближайшим сроком, но не раньше чем за «допуск + запас»:
+        // гнать WG на лишнее ТО ради захода бессмысленно, тогда заход идёт без WG
+        const reach = x + pull + margin + maxDur;
+        const wg = st.filter(s => s.wg && available(s) && firstDue(s) <= reach).sort((a, b) => firstDue(a) - firstDue(b))[0];
         const dueWG = due.find(q => q.s.wg);
         const q = dueWG ? recheck(dueWG, x, true) : wg && recheck(pick(wg, Math.max(x, firstDue(wg)), pull, true), Math.max(x, firstDue(wg)), true);
         if (q && (room() > 0 || inside.has(q.s)) && weekOk(x, false)) startJob(q.s, q.t, q.due, false, q.deferred);
+        noWGForBatch = !power && !q;
       }
-      const canWork = (!needWG || !hasWG || power) && open;
-      let waiting = 0;
+      const canWork = (!needWG || !hasWG || power || noWGForBatch) && open;
       if (canWork) {
         for (const q of due) {
           if (q.s.free > x) continue; // уже начал ТО в этом слоте
-          if (needWG && q.s.wg && q.s !== power) { waiting++; continue; } // второй WG ждёт смены
+          if (needWG && q.s.wg && q.s !== power) continue; // второй WG ждёт, пока первый закончит ТО
           const r = recheck(q, x, true);
           if (r && (q.s === power || room() > 0) && weekOk(x, false)) startJob(r.s, r.t, r.due, false, r.deferred);
-          else waiting++;
         }
         // 4. парк недозаполнен — подтягиваем ближайшие ТО раньше срока: в режиме заходов только в момент захода,
         // иначе и пока парк работает (вагон на 48 ч ТО не должен стоять почти один)
@@ -196,35 +191,28 @@
             if (r) startJob(r.s, r.t, r.due, false, r.deferred);
           }
         }
-      } else waiting = due.length;
+      }
       const started = events.length - before;
-      if (batchesPerWeek ? started > 0 : opening && inside.size) groups.push({ slot: x, size: batchesPerWeek ? started : inside.size });
+      if (batchesPerWeek ? started > 0 : opening && inside.size) groups.push({ slot: x, size: batchesPerWeek ? started : inside.size, noWG: needWG && hasWG && !power });
       if (batchesPerWeek && started) { dayBatches[Math.floor((x + weekOff) / PER_DAY)]++; weekBatches[Math.floor((x + weekOff) / WEEK)]++; }
 
-      tally(x, waiting);
+      tally();
     }
 
-    function tally(x, waiting) {
+    function tally() {
       if (inside.size) {
         busySlots++;
         filledSum += inside.size;
-        if (needWG && !power) noWGSlots++;
       }
       maxInDepot = Math.max(maxInDepot, inside.size);
       let wgIn = 0;
       for (const s of inside) if (s.wg) wgIn++;
       maxWG = Math.max(maxWG, wgIn);
-      // 5. WG уходит, когда все остальные закончили и никто не ждёт
-      if (power && !waiting && [...inside].every(s => s.free <= x + 1)) {
-        if (power.free < x + 1) standby.push({ wagon: power.id, from: power.free, to: x + 1 });
-        inside.delete(power);
-        power = null;
-      }
     }
 
     return {
-      events, standby, groups, slots, types, start, perDay: PER_DAY, slotHours: SLOT_H,
-      maxGap: types.length ? types[0].interval : 0, maxInDepot, maxWG, noWGSlots, hasWG,
+      events, groups, slots, types, start, perDay: PER_DAY, slotHours: SLOT_H,
+      maxGap: types.length ? types[0].interval : 0, maxInDepot, maxWG, hasWG,
       maxWeek: Math.max(0, ...weekUsed), maxWeekBatches: Math.max(0, ...weekBatches), avgFill: busySlots ? filledSum / busySlots : 0,
       crewOf: cal.crewOf, shiftOf: cal.shiftOf, shifts: cal.shifts, workHoursWeek: cal.workHoursWeek, crewHoursWeek: cal.crewHoursWeek,
     };

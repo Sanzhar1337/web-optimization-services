@@ -25,13 +25,12 @@ p = buildPlan({ wagons: [wl('A'), wl('B'), wl('C')], strategy: [S2], start, year
 assert.deepStrictEqual(p.events.map(e => [e.wagon, e.slot - 15 * D]), [['A', 0], ['B', 0], ['C', 6]]);
 assert.ok(p.events[2].gap > p.maxGap);
 
-// 3. Обязательный WG: одно место держится под WG, после своего ТО он остаётся дежурить
+// 3. WG заходит на своё ТО вместе с заходом и уходит сразу; лишнего ТО ради следующего захода у WG нет
 const wg = { id: 'G', type: 'WG', accepted: start };
 p = buildPlan({ wagons: [wl('A'), wl('B'), wg], strategy: [S2], start, years: 0.05, places: 2 });
 assert.deepStrictEqual(p.events.map(e => [e.wagon, e.slot - 15 * D]), [['G', 0], ['A', 0], ['B', 6]]);
-assert.deepStrictEqual(p.standby, [{ wagon: 'G', from: 15 * D + 6, to: 15 * D + 12 }]);
 assert.ok(p.maxInDepot <= 2);
-assert.strictEqual(p.noWGSlots, 0);
+assert.strictEqual(p.groups.find(g => g.slot === 15 * D + 6).noWG, true); // заход B — без WG, это видно
 
 // 4. Ручная корректировка: ТО переносится, следующее считается от неё
 const moved = new Date(start.getTime() + 20 * 864e5);
@@ -45,7 +44,7 @@ assert.ok(p.events.length > 0 && p.events.every(e => e.delay === 0));
 
 // 6. Нет ни одного WG при обязательном WG — это видно в результате
 p = buildPlan({ wagons: [wl('A')], strategy: [S2], start, years: 0.05 });
-assert.ok(!p.hasWG && p.noWGSlots > 0);
+assert.ok(!p.hasWG);
 
 // 7. Заполнение парка: при заходе подтягиваются ближайшие ТО (не дальше pullDays), WG всегда на ТО
 const day = n => new Date(start.getTime() + n * 864e5);
@@ -56,7 +55,7 @@ assert.strictEqual(p.groups[0].size, 8);
 assert.ok(first.some(e => e.wagon === 'G'));                       // WG пришёл на своё ТО, а не просто на питание
 assert.deepStrictEqual(first.filter(e => e.wtype === 'WL').map(e => e.wagon), ['W0', 'W1', 'W2', 'W3', 'W4', 'W5', 'W6']);
 assert.ok(first.every(e => e.early <= 6 * D));
-assert.ok(p.maxInDepot <= 10 && p.noWGSlots === 0);
+assert.ok(p.maxInDepot <= 10 && p.maxWG <= 1);
 
 // 8. Без допуска раньше срока парк не заполняется искусственно
 p = buildPlan({ wagons: fleet10, strategy: [S2], start, years: 0.06, places: 10, minFill: 8, pullDays: 0 });
@@ -72,7 +71,6 @@ p = buildPlan({ wagons: two, strategy: [S2], start, years: 0.1, places: 10, minF
 assert.strictEqual(p.maxWG, 1);
 const g1 = p.events.find(e => e.wagon === 'G1'), g2 = p.events.find(e => e.wagon === 'G2');
 assert.ok(g2.slot >= g1.slot + g1.dur);
-assert.strictEqual(p.noWGSlots, 0);
 
 // 12. Лимит вагонов в неделю: 6 вагонов с одним сроком, лимит 4 — двое уходят на следующую неделю (пн)
 const mon = new Date('2027-01-04T00:00:00Z'); // понедельник

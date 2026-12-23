@@ -14,6 +14,13 @@ const fmtT = d => `${fmt(d)} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const localToday = () => { const n = new Date(); return `${n.getFullYear()}-${pad(n.getMonth() + 1)}-${pad(n.getDate())}`; };
 
+// S7/S8 из файла ТО.xlsx: 360 дней и «2 года» (720 = два цикла S7, иначе S8 шёл бы отдельным заходом через 10 дней).
+// shortcut: длительности условные — в файле их нет, заменить нормативом
+const S78_DEFAULTS = [
+  { code: 'S7', name: 'ТР-1 (длительность условная)', intervalDays: 360, hours: 72, ramp: 1 },
+  { code: 'S8', name: 'ТР-2 (длительность условная)', intervalDays: 720, hours: 120, ramp: 1 },
+];
+
 const DEFAULT_PARAMS = {
   start: localToday(),
   years: 20,
@@ -35,6 +42,7 @@ const DEFAULT_PARAMS = {
     { code: 'S4', name: 'ТО-2', intervalDays: 90, hours: 24, ramp: 2 }, // ramp: плавный рост, +ТО в неделю
     { code: 'S5', name: 'периодичность не указана в файле', intervalDays: 0, hours: 48, ramp: 2 },
     { code: 'S6', name: 'ТО-3', intervalDays: 180, hours: 48, ramp: 2 },
+    ...S78_DEFAULTS,
   ],
 };
 
@@ -47,10 +55,15 @@ function loadStore() {
     if (s && s.params) {
       // параметры, сохранённые до появления режима работы, получают режим по умолчанию
       if (s.params.work === undefined) s.params.work = structuredClone(DEFAULT_PARAMS.work);
+      // S7/S8 появились позже — добавляем один раз; если потом удалите их в параметрах, вернуться не должны
+      if (!s.addedS78) {
+        for (const d of S78_DEFAULTS) if (!s.params.strategy.some(x => x.code === d.code)) s.params.strategy.push(structuredClone(d));
+        s.addedS78 = true;
+      }
       return s;
     }
   } catch {}
-  return { params: structuredClone(DEFAULT_PARAMS), wagons: [], fixed: [], savedAt: null };
+  return { params: structuredClone(DEFAULT_PARAMS), wagons: [], fixed: [], savedAt: null, addedS78: true };
 }
 function save() {
   store.savedAt = new Date().toISOString();
@@ -176,7 +189,8 @@ function renderStats() {
     [(plan.groups.reduce((m, g) => m + g.size, 0) / Math.max(1, plan.groups.length)).toFixed(1), 'вагонов в заходе в среднем'],
     ...(store.params.batchesPerWeek ? [[`${plan.maxWeekBatches} / ${store.params.batchesPerWeek}`, 'заходов в неделю (макс.)']] : [[plan.avgFill.toFixed(1), 'в среднем вагонов, когда парк работает']]),
     [store.params.weekLimit ? `${plan.maxWeek} / ${store.params.weekLimit}` : plan.maxWeek, 'макс. вагонов на ТО за неделю', store.params.weekLimit > 0 && plan.maxWeek > store.params.weekLimit],
-    ...(store.params.needWG ? [[plan.maxWG, 'WG в парке одновременно (макс.)', plan.maxWG > 1]] : []),
+    ...(store.params.needWG ? [[plan.maxWG, 'WG в парке одновременно (макс.)', plan.maxWG > 1],
+      [plan.groups.filter(g => g.noWG).length, 'заходов без WG (ни одному WG не подошёл срок)']] : []),
     ...(plan.types.some(t => t.ramp) ? [[plan.events.filter(e => e.deferred).length, 'раз старшее ТО отложено (плавный рост)']] : []),
     [(plan.events.reduce((m, e) => m + e.gap, 0) / Math.max(1, plan.events.length) / plan.perDay).toFixed(1), 'средний интервал между ТО, дн'],
     ...(store.params.needWG && !plan.hasWG ? [['нет WG', 'в парке нет генераторного вагона', true]] : []),
@@ -187,14 +201,10 @@ function renderStats() {
 // Состав в парке на выбранный момент
 function inDepot(x) {
   const list = [];
-  const lastOf = new Map(); // последнее ТО каждого вагона к моменту x
   for (const e of plan.events) {
     if (e.slot > x) break; // события идут по времени
-    lastOf.set(e.wagon, e);
     if (x < e.slot + e.dur) list.push({ id: e.wagon, type: e.wtype, e, until: e.slot + e.dur });
   }
-  // WG после своего ТО остаётся источником питания до конца захода
-  for (const p of plan.standby) if (p.from <= x && x < p.to) list.push({ id: p.wagon, type: 'WG', e: lastOf.get(p.wagon), done: true, until: p.to });
   list.sort((a, b) => (b.type === 'WG') - (a.type === 'WG'));
   return list;
 }
@@ -214,12 +224,11 @@ function renderDepot() {
   $('#trackTitle').textContent = `Путь ТО — место для: ${places} ваг. · занято ${cars.length}`;
   const crew = plan.crewOf(x);
   $('#depotInfo').innerHTML = (crew < 0 ? '<b>Нерабочее время.</b> ' : `<b>Смену ведёт бригада ${crew + 1}.</b> `) + (cars.length
-    ? (hasWG ? 'Генераторный вагон WG на месте' : '<span class="bad">Нет генераторного вагона WG</span>')
+    ? (hasWG ? 'Генераторный вагон WG на ТО' : 'Генераторного вагона сейчас нет (его ТО закончено)')
     : 'Парк пуст');
   const slots = cars.map(c => {
     const { type, num } = carLabel(c.id, c.type);
-    const what = !c.e ? '<span class="pw">питание</span>'
-      : `<span class="to" style="background:${toColor(c.e.code)}">${esc(c.e.code)}${c.done ? ' ✓' : ''}</span>${c.done ? ' <span class="pw">питание</span>' : ''}`;
+    const what = `<span class="to" style="background:${toColor(c.e.code)}">${esc(c.e.code)}</span>`;
     return `<div class="place" title="${esc(c.id)}"><div class="car" style="--c:${typeColor(type)}"><b>${esc(type)}</b><span>${esc(num)}</span></div>
       <div class="cap">${what}<br>до ${fmtT(sd(c.until))}</div></div>`;
   });
@@ -275,7 +284,6 @@ function renderGantt() {
   $('#nextMonth').disabled = cols[cols.length - 1].b >= pEnd;
   $('#periodLabel').textContent = gView === 'week' ? `${fmt(cols[0].a)} — ${fmt(addDays(cols[6].b, -1))}` : '';
   $('#toLegend').innerHTML = plan.types.map(t => `<span><i style="background:${toColor(t.code)}"></i>${esc(t.code)}</span>`).join('')
-    + '<span><i style="background:repeating-linear-gradient(45deg,#fde2e3 0 3px,#fff 3px 6px);border:1px solid #f3b3b6"></i>WG после ТО даёт питание</span>'
     + '<span><i style="outline:2px solid #111;outline-offset:-2px"></i>корректировка</span>';
 
   // столбцы в слотах плана
@@ -292,10 +300,6 @@ function renderGantt() {
       if (e.slot >= xs[i][0] && e.slot < xs[i][1]) c.starts.push(e);
       if (!c.cover || e.level > c.cover.level) c.cover = e;
     }
-  }
-  for (const p of plan.standby) {
-    if (p.to <= x0 || p.from >= x1) continue;
-    for (const i of colsOf(p.from, p.to)) cell(p.wagon, i).power = true;
   }
 
   // шапка: для недель — строка месяцев (неделя относится к месяцу своего четверга) и номера недель
@@ -319,7 +323,7 @@ function renderGantt() {
     const row = cells.get(f.id) || [];
     return `<tr><td><span class="tchip" style="--c:${typeColor(f.type)}">${f.type}</span>${esc(f.id)}</td>${cols.map((col, i) => {
       const c = row[i];
-      if (!c || (!c.cover && c.power)) return c ? '<td class="pw" title="WG после ТО даёт питание">⚡</td>' : '<td></td>';
+      if (!c) return '<td></td>';
       const e = c.starts[0] || c.cover;
       const tip = (c.starts.length ? c.starts : [c.cover]).map(e => `${e.code}: ${fmtT(sd(e.slot))} — ${fmtT(sd(e.slot + e.dur))}; интервал ${(e.gap / plan.perDay).toFixed(1)} дн.${e.delay ? `; задержка ${Math.round(e.delay * plan.slotHours)} ч` : ''}${e.fixed ? '; корректировка' : ''}`).join('\n');
       const text = c.starts.map(e => esc(e.code)).join('/') + (gView === 'week' && c.starts.length ? ` <small>${pad(sd(c.starts[0].slot).getUTCHours())}:00</small>` : '');
@@ -549,7 +553,7 @@ async function exportYear() {
   try {
     await loadScript('https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js');
     await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js');
-    const codes = [...new Set(['S2', 'S3', 'S4', 'S6', 'S7', ...plan.types.map(t => t.code)])]
+    const codes = [...new Set(['S2', 'S3', 'S4', 'S6', 'S7', 'S8', ...plan.types.map(t => t.code)])]
       .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
     const data = await PlanExport.buildYear({
       ExcelJS, JSZip, year: y, codes,
@@ -582,9 +586,6 @@ function exportExcel() {
     'Нарушение интервала': e.gap > plan.maxGap ? 'да' : '',
     'Корректировка': e.fixed ? 'да' : '',
   }))), 'План ТО');
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(plan.standby.map(p => ({
-    'Вагон WG': p.wagon, 'С': fmtT(sd(p.from)), 'По': fmtT(sd(p.to)),
-  }))), 'Дежурство WG');
   for (const [by, name] of [['month', 'По месяцам'], ['year', 'По годам']]) {
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(aggregate(by, null).map(r => ({
       'Период': r.label,
