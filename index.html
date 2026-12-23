@@ -15,7 +15,7 @@
   [hidden] { display:none !important; }
   body { margin:0; font:14px/1.45 "Segoe UI", system-ui, sans-serif; background:var(--bg); color:var(--text); }
   header { display:flex; align-items:center; gap:14px; padding:12px 20px; background:#fff; border-bottom:1px solid var(--line); position:sticky; top:0; z-index:10; }
-  .logo { width:38px; height:38px; border-radius:9px; background:linear-gradient(135deg,#1f8a8a,#2f6f9f); color:#fff; display:grid; place-items:center; font-weight:700; font-size:18px; }
+  .brand { height:24px; width:auto; display:block; margin-right:6px; }
   header h1 { margin:0; font-size:19px; font-weight:700; }
   .pill { font-size:12px; color:var(--muted); background:#f3f6f9; border:1px solid var(--line); border-radius:999px; padding:3px 10px; }
   .pill::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; background:#2fb36d; margin-right:6px; vertical-align:1px; }
@@ -75,6 +75,16 @@
   #gantt td.pw { background:repeating-linear-gradient(45deg,#fde2e3 0 4px,#fff 4px 8px); color:#a3222a; }
   .tchip { display:inline-block; font-size:10px; font-weight:700; padding:0 4px; border-radius:3px; color:#173017; background:var(--c); margin-right:4px; }
   .empty { color:var(--muted); padding:40px; text-align:center; }
+  .cmp-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(330px,1fr)); gap:14px; }
+  .cmp-chart h4 { margin:0 0 2px; font-size:13px; }
+  .cmp-chart .sub { color:var(--muted); font-size:11px; margin-bottom:8px; }
+  .cmp-row { display:grid; grid-template-columns:200px 1fr; align-items:center; gap:8px; padding:3px 0; font-size:12px; }
+  .cmp-row .lbl { color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .cmp-row.cur .lbl { font-weight:700; }
+  .cmp-track { position:relative; height:18px; display:flex; align-items:center; gap:6px; }
+  .cmp-bar { height:14px; border-radius:0 4px 4px 0; background:var(--blue); min-width:2px; }
+  .cmp-row:hover .cmp-bar { filter:brightness(1.15); }
+  .cmp-val { color:var(--text); font-variant-numeric:tabular-nums; white-space:nowrap; }
 
   dialog { border:1px solid var(--line); border-radius:12px; padding:22px; max-width:820px; width:95vw; }
   dialog::backdrop { background:rgba(10,20,40,.35); }
@@ -94,7 +104,7 @@
 </head>
 <body>
 <header>
-  <div class="logo">▦</div>
+  <img src="stadler-logo.png" alt="Stadler" class="brand">
   <h1>План ТО вагонов</h1>
   <span class="pill" id="saved">Нет данных</span>
 </header>
@@ -103,9 +113,10 @@
   <aside>
     <h4>УПРАВЛЕНИЕ</h4>
     <label class="sb green">⤒ Загрузить Excel<input type="file" id="file" accept=".xlsx,.xls,.csv" hidden></label>
-    <div class="note">Нужны столбцы «Номер вагона», «Тип вагона», «Дата приемки». Файл не покидает браузер.</div>
+    <div class="note">Нужны столбцы «Номер вагона», «Тип вагона», «Дата приемки»; по желанию «Номер КТЖ». Файл не покидает браузер.</div>
     <button class="sb orange" id="template">Шаблон Excel</button>
-    <button class="sb lblue" id="export">⤓ Экспорт плана</button>
+    <button class="sb lblue" id="export">⤓ Экспорт плана на год</button>
+    <button class="sb" id="exportAll">Полный список ТО (20 лет)</button>
     <button class="sb" id="demo">Демо-данные</button>
     <button class="sb blue" id="openParams">⚙ Параметры</button>
     <div style="margin-top:auto" class="legend" id="typeLegend"></div>
@@ -125,6 +136,7 @@
         <button data-tab="gantt">График ТО</button>
         <button data-tab="summary">Сводка</button>
         <button data-tab="fixed">Корректировки</button>
+        <button data-tab="compare">Сравнение режимов</button>
       </nav>
 
       <section class="card" data-panel="depot">
@@ -164,6 +176,16 @@
       </section>
 
       <section class="card" data-panel="fixed"><div id="fixed"></div></section>
+
+      <section class="card" data-panel="compare">
+        <div class="bar">
+          <label style="display:flex;gap:6px;align-items:center">Вагонов в парке <input type="number" id="cmpFleet" min="1" style="width:90px"></label>
+          <button id="cmpRun" class="primary" style="background:var(--navy);color:#fff;border-color:var(--navy)">Сравнить режимы</button>
+          <span class="hint" id="cmpStatus">Остальные параметры — как в «Параметрах». Расчёт каждого режима — около секунды.</span>
+        </div>
+        <div id="cmpCharts" class="cmp-grid"></div>
+        <div class="scroll" style="margin-top:14px"><table id="cmpTable"></table></div>
+      </section>
     </div>
   </main>
 </div>
@@ -176,9 +198,11 @@
       <label>Горизонт, лет<input type="number" name="years" min="1" max="30" required></label>
       <label>Размер парка (вагонов всего)<input type="number" name="fleetSize" min="1" required></label>
       <label>Мест в парке ТО одновременно<input type="number" name="places" min="1" required></label>
-      <label>Минимум вагонов в заходе<input type="number" name="minFill" min="0" required></label>
+      <label>Заполнять заход до, вагонов<input type="number" name="minFill" min="0" required></label>
       <label>Можно делать ТО раньше срока, дней<input type="number" name="pullDays" min="0" step="any" required></label>
       <label>Запас до срока, дней<input type="number" name="marginDays" min="0" step="any" required></label>
+      <label>Лимит вагонов на ТО в неделю (0 — без лимита)<input type="number" name="weekLimit" min="0" required></label>
+      <label>Заходов в неделю, не больше 1 в день (0 — дозаполнять парк в любой момент)<input type="number" name="batchesPerWeek" min="0" required></label>
       <label>Тип новых вагонов<select name="newWagonType"><option>WG</option><option>WL</option><option>WS</option><option>WSb</option></select></label>
       <label>Дата приёмки новых вагонов<input type="date" name="newWagonDate" required></label>
     </div>
@@ -186,14 +210,27 @@
     <p class="hint">Чтобы парк был заполнен, ближайшие ТО подтягиваются раньше срока, но не больше чем на указанное число дней. 0 — никогда раньше срока. Запас: вагон встаёт в очередь за столько дней до срока, чтобы не превысить интервал, если парк занят. Чем больше допуск и запас, тем полнее парк и тем чаще ТО.</p>
     <p class="hint">Если размер парка больше, чем вагонов в файле, недостающие добавятся как новые. Если меньше — берутся первые N из файла.</p>
 
+    <h3>Режим работы бригад</h3>
+    <label>Готовый режим<select name="workPreset" id="workPreset"><option value="-1">Свой</option></select></label>
+    <div class="grid" style="grid-template-columns:repeat(5,1fr);margin-top:8px">
+      <label>Работают, дней<input type="number" name="wOn" min="1" required></label>
+      <label>Отдыхают, дней<input type="number" name="wOff" min="0" required></label>
+      <label>Бригад<input type="number" name="wCrews" min="1" required></label>
+      <label>Начало смены, час<input type="number" name="wStart" min="0" max="23" required></label>
+      <label>Смена, часов<input type="number" name="wHours" min="1" max="24" required></label>
+    </div>
+    <p class="hint">Бригады работают по очереди со сдвигом на «работают, дней»: 2/2 и 2 бригады — парк работает каждый день. Смена 24 ч — круглосуточно.
+      ТО начинается и идёт только в рабочие часы: S6 на 48 ч при сменах по 12 ч займёт 4 рабочих дня. Цвет «Смена 1 / Смена 2» в выгрузке — бригада.</p>
+
     <h3>Стратегия ТО — от младшего вида к старшему</h3>
     <table style="width:100%">
-      <thead><tr><th>Вид</th><th>Название</th><th>Периодичность, дней</th><th>Длительность, часов</th><th></th></tr></thead>
+      <thead><tr><th>Вид</th><th>Название</th><th>Периодичность, дней</th><th>Длительность, часов</th><th>Плавный рост, +ТО в неделю</th><th></th></tr></thead>
       <tbody id="strat"></tbody>
     </table>
     <button type="button" id="addRow" style="margin-top:6px;font:inherit;padding:5px 10px;border-radius:6px;border:1px solid var(--line);background:#fff;cursor:pointer">+ Вид ТО</button>
     <p class="hint">Периодичность первого (младшего) вида — это правило «не больше N дней между любыми ТО».
-      Периодичность 0 — вид не планируется. Старший вид заменяет младшие и обнуляет их отсчёт.
+      Периодичность 0 — вид не планируется.
+      Плавный рост: за неделю этого вида не больше, чем на прошлой неделе, + N (давно не делали — начинаем с N); 0 — без ограничения. Отложенный вид делается в следующие заходы, а вагон в срок заходит на младшее ТО. Старший вид заменяет младшие и обнуляет их отсчёт.
       Столбец в Excel с названием вида (например «S4») читается как дата последнего такого ТО.</p>
 
     <menu>
@@ -205,6 +242,7 @@
 </dialog>
 
 <script src="plan.js"></script>
+<script src="export.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

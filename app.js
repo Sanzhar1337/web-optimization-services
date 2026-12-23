@@ -19,18 +19,21 @@ const DEFAULT_PARAMS = {
   fleetSize: 142,
   places: 10,
   needWG: true,
-  minFill: 8,
-  pullDays: 3,
-  marginDays: 1,
+  minFill: 10,
+  pullDays: 1,
+  marginDays: 1, // заход раз в день: берём тех, кому срок до следующего захода
+  weekLimit: 70, // 7 заходов по 10 вагонов, из шаблона «ТО план»
+  batchesPerWeek: 7,
+  work: { onDays: 2, offDays: 2, crews: 2, startHour: 8, hours: 12 }, // сейчас: 2/2, две бригады, 08:00–20:00
   newWagonType: 'WL',
   newWagonDate: localToday(),
   // из файла ТО.xlsx; S0, S1 и ремонты S7+ в график не входят
   strategy: [
-    { code: 'S2', name: 'Эксплуатационный сервис', intervalDays: 15, hours: 5.5 },
-    { code: 'S3', name: 'ТО-1', intervalDays: 30, hours: 5.5 },
-    { code: 'S4', name: 'ТО-2', intervalDays: 90, hours: 24 },
-    { code: 'S5', name: 'периодичность не указана в файле', intervalDays: 0, hours: 48 },
-    { code: 'S6', name: 'ТО-3', intervalDays: 180, hours: 48 },
+    { code: 'S2', name: 'Эксплуатационный сервис', intervalDays: 15, hours: 5.5, ramp: 0 },
+    { code: 'S3', name: 'ТО-1', intervalDays: 30, hours: 5.5, ramp: 0 },
+    { code: 'S4', name: 'ТО-2', intervalDays: 90, hours: 24, ramp: 2 }, // ramp: плавный рост, +ТО в неделю
+    { code: 'S5', name: 'периодичность не указана в файле', intervalDays: 0, hours: 48, ramp: 2 },
+    { code: 'S6', name: 'ТО-3', intervalDays: 180, hours: 48, ramp: 2 },
   ],
 };
 
@@ -81,22 +84,29 @@ function cellDate(v) {
 const normType = v => ({ WG: 'WG', WL: 'WL', WS: 'WS', WSB: 'WSb' })[String(v).trim().toUpperCase()] || null;
 const typeFromId = id => { const m = /^(wsb|wg|wl|ws)(?![a-z])/i.exec(String(id).trim()); return m ? normType(m[1]) : null; };
 
+// Режимы работы для сравнения; первый — «как в параметрах»
+const WORK_PRESETS = [
+  { name: '2/2, 2 бригады, 08–20', work: { onDays: 2, offDays: 2, crews: 2, startHour: 8, hours: 12 } },
+  { name: '2/2, 4 бригады, круглосуточно', work: { onDays: 2, offDays: 2, crews: 2, startHour: 8, hours: 24 } },
+  { name: 'Сутки через трое, 4 бригады', work: { onDays: 1, offDays: 3, crews: 4, startHour: 8, hours: 24 } },
+  { name: '5/2, 1 смена 08–17', work: { onDays: 5, offDays: 2, crews: 1, startHour: 8, hours: 9 } },
+  { name: '5/2, 2 смены 08–24', work: { onDays: 5, offDays: 2, crews: 1, startHour: 8, hours: 16 } },
+];
+// поля формы режима: имена с префиксом, чтобы не путаться с полями стратегии (там тоже есть «hours»)
+const WORK_FIELDS = { onDays: 'wOn', offDays: 'wOff', crews: 'wCrews', startHour: 'wStart', hours: 'wHours' };
+const workLabel = w => `${w.onDays}/${w.offDays}, бригад ${w.crews}, ${pad(w.startHour)}:00 +${w.hours} ч`;
+
 // ---------- расчёт ----------
-function fleet() {
-  const p = store.params, list = store.wagons.slice(0, p.fleetSize);
-  for (let i = list.length; i < p.fleetSize; i++) list.push({ id: `${p.newWagonType} НОВ-${i + 1}`, type: p.newWagonType, accepted: p.newWagonDate, last: {} });
+function fleet(size = store.params.fleetSize) {
+  const p = store.params, list = store.wagons.slice(0, size);
+  for (let i = list.length; i < size; i++) list.push({ id: `${p.newWagonType} НОВ-${i + 1}`, type: p.newWagonType, accepted: p.newWagonDate, last: {} });
   return list;
 }
 
-function replan() {
-  const has = store.wagons.length > 0;
-  $('#emptyState').hidden = has;
-  $('#content').hidden = !has;
-  $('#saved').textContent = store.savedAt ? `Сохранено: ${new Date(store.savedAt).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })}` : 'Нет данных';
-  if (!has) return;
-  const p = store.params;
-  plan = Planner.buildPlan({
-    wagons: fleet().map(w => ({
+// аргументы планировщика из параметров; для сравнения можно подменить режим работы и размер парка
+function planArgs(p, { work = p.work, size = p.fleetSize } = {}) {
+  return {
+    wagons: fleet(size).map(w => ({
       id: w.id, type: w.type, accepted: utc(w.accepted),
       last: Object.fromEntries(Object.entries(w.last || {}).map(([k, v]) => [k, utc(v)])),
     })),
@@ -105,11 +115,23 @@ function replan() {
     years: +p.years,
     places: +p.places,
     needWG: !!p.needWG,
-    minFill: +(p.minFill ?? 8),
-    pullDays: +(p.pullDays ?? 3),
+    minFill: +(p.minFill ?? 10),
+    pullDays: +(p.pullDays ?? 1),
     marginDays: +(p.marginDays ?? 1),
+    weekLimit: +(p.weekLimit ?? 70),
+    batchesPerWeek: +(p.batchesPerWeek ?? 7),
+    work: work || null,
     fixed: store.fixed.map(f => ({ ...f, date: new Date(f.date) })),
-  });
+  };
+}
+
+function replan() {
+  const has = store.wagons.length > 0;
+  $('#emptyState').hidden = has;
+  $('#content').hidden = !has;
+  $('#saved').textContent = store.savedAt ? `Сохранено: ${new Date(store.savedAt).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })}` : 'Нет данных';
+  if (!has) return;
+  plan = Planner.buildPlan(planArgs(store.params));
   if (depotSlot == null || depotSlot >= plan.slots) depotSlot = nowSlot();
   render();
 }
@@ -124,7 +146,7 @@ function render() {
   document.querySelectorAll('#tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === tab));
   document.querySelectorAll('[data-panel]').forEach(s => s.hidden = s.dataset.panel !== tab);
   renderStats();
-  ({ depot: renderDepot, gantt: renderGantt, summary: renderSummary, fixed: renderFixed })[tab]();
+  ({ depot: renderDepot, gantt: renderGantt, summary: renderSummary, fixed: renderFixed, compare: renderCompare })[tab]();
 }
 
 function renderStats() {
@@ -137,13 +159,17 @@ function renderStats() {
     [f.length, `вагонов: ${byType}`],
     [`${fmt(plan.start)} — ${fmt(sd(plan.slots - 1))}`, 'горизонт плана'],
     [plan.events.length, 'ТО запланировано'],
+    [Math.round(plan.workHoursWeek), `часов работы парка в неделю (${store.params.work ? workLabel(store.params.work) : 'круглосуточно'})`],
     ...plan.types.map(t => [plan.events.filter(e => e.code === t.code).length, t.code]),
     [viol.length, `интервал > ${ruleDays} дн.`, viol.length > 0],
     [maxGap.toFixed(1), 'макс. интервал, дн', maxGap > ruleDays],
     [maxDelay, 'макс. задержка, ч'],
     [`${plan.maxInDepot} / ${store.params.places}`, 'макс. вагонов в парке', plan.maxInDepot > store.params.places],
-    [plan.avgFill.toFixed(1), 'в среднем вагонов, когда парк работает'],
-    [`${Math.round(plan.fullShare * 100)}%`, `времени в парке ≥ ${store.params.minFill ?? 8} ваг.`],
+    [(plan.groups.reduce((m, g) => m + g.size, 0) / Math.max(1, plan.groups.length)).toFixed(1), 'вагонов в заходе в среднем'],
+    ...(store.params.batchesPerWeek ? [[`${plan.maxWeekBatches} / ${store.params.batchesPerWeek}`, 'заходов в неделю (макс.)']] : [[plan.avgFill.toFixed(1), 'в среднем вагонов, когда парк работает']]),
+    [store.params.weekLimit ? `${plan.maxWeek} / ${store.params.weekLimit}` : plan.maxWeek, 'макс. вагонов на ТО за неделю', store.params.weekLimit > 0 && plan.maxWeek > store.params.weekLimit],
+    ...(store.params.needWG ? [[plan.maxWG, 'WG в парке одновременно (макс.)', plan.maxWG > 1]] : []),
+    ...(plan.types.some(t => t.ramp) ? [[plan.events.filter(e => e.deferred).length, 'раз старшее ТО отложено (плавный рост)']] : []),
     [(plan.events.reduce((m, e) => m + e.gap, 0) / Math.max(1, plan.events.length) / plan.perDay).toFixed(1), 'средний интервал между ТО, дн'],
     ...(store.params.needWG && !plan.hasWG ? [['нет WG', 'в парке нет генераторного вагона', true]] : []),
   ].map(([v, l, bad]) => `<div class="stat"><b class="${bad ? 'bad' : ''}">${v}</b><span>${esc(l)}</span></div>`).join('');
@@ -178,9 +204,10 @@ function renderDepot() {
   const cars = inDepot(x);
   const hasWG = cars.some(c => c.type === 'WG');
   $('#trackTitle').textContent = `Путь ТО — место для: ${places} ваг. · занято ${cars.length}`;
-  $('#depotInfo').innerHTML = cars.length
+  const crew = plan.crewOf(x);
+  $('#depotInfo').innerHTML = (crew < 0 ? '<b>Нерабочее время.</b> ' : `<b>Смену ведёт бригада ${crew + 1}.</b> `) + (cars.length
     ? (hasWG ? 'Генераторный вагон WG на месте' : '<span class="bad">Нет генераторного вагона WG</span>')
-    : 'Парк пуст';
+    : 'Парк пуст');
   const slots = cars.map(c => {
     const { type, num } = carLabel(c.id, c.type);
     const what = !c.e ? '<span class="pw">питание</span>'
@@ -278,6 +305,61 @@ function renderFixed() {
   }</tbody></table><button id="clearFixed" style="margin-top:10px">Удалить все корректировки</button>`;
 }
 
+// ---------- сравнение режимов работы ----------
+const CMP_METRICS = [
+  { key: 'viol', title: 'ТО с интервалом больше 15 дней', better: 'меньше — лучше', fmt: v => `${v.toFixed(1)}%` },
+  { key: 'avgGap', title: 'Средний интервал между ТО', better: 'меньше — лучше', fmt: v => `${v.toFixed(1)} дн` },
+  { key: 'maxGap', title: 'Самый долгий интервал', better: 'меньше — лучше', fmt: v => `${v.toFixed(1)} дн` },
+  { key: 'perWeek', title: 'ТО в неделю', better: 'больше — лучше', fmt: v => v.toFixed(1) },
+  { key: 'batch', title: 'Вагонов в заходе в среднем', better: 'больше — лучше', fmt: v => v.toFixed(1) },
+  { key: 'hours', title: 'Бригадо-часов в неделю', better: 'затраты: меньше — дешевле', fmt: v => `${Math.round(v)} ч` },
+  { key: 'perHour', title: 'ТО на 100 бригадо-часов', better: 'отдача: больше — выгоднее', fmt: v => v.toFixed(1) },
+];
+let cmpResults = null;
+
+async function runCompare() {
+  const size = Math.max(1, Math.round(+$('#cmpFleet').value || store.params.fleetSize));
+  const cur = store.params.work, same = w => JSON.stringify(w) === JSON.stringify(cur);
+  const preset = WORK_PRESETS.find(x => same(x.work));
+  const scenarios = [{ name: `${preset ? preset.name : workLabel(cur)} (сейчас)`, work: cur, cur: true }, ...WORK_PRESETS.filter(x => !same(x.work))];
+  $('#cmpRun').disabled = true;
+  const results = [];
+  for (const [i, sc] of scenarios.entries()) {
+    $('#cmpStatus').textContent = `Считаю ${i + 1} из ${scenarios.length}: ${sc.name}…`;
+    await new Promise(r => setTimeout(r, 30)); // дать браузеру перерисовать статус
+    const p = Planner.buildPlan(planArgs(store.params, { work: sc.work, size }));
+    const n = Math.max(1, p.events.length), weeks = p.slots / p.perDay / 7, perWeek = p.events.length / weeks;
+    results.push({
+      ...sc,
+      viol: p.events.filter(e => e.gap > p.maxGap).length / n * 100,
+      avgGap: p.events.reduce((m, e) => m + e.gap, 0) / n / p.perDay,
+      maxGap: p.events.reduce((m, e) => Math.max(m, e.gap), 0) / p.perDay,
+      perWeek,
+      batch: p.groups.reduce((m, g) => m + g.size, 0) / Math.max(1, p.groups.length),
+      hours: p.crewHoursWeek,
+      perHour: perWeek / p.crewHoursWeek * 100,
+    });
+  }
+  cmpResults = { size, results };
+  $('#cmpRun').disabled = false;
+  $('#cmpStatus').textContent = `Готово: ${size} вагонов, ${results.length} режимов, горизонт ${store.params.years} лет. Остальные параметры — как в «Параметрах».`;
+  renderCompare();
+}
+
+function renderCompare() {
+  if (!$('#cmpFleet').value) $('#cmpFleet').value = store.params.fleetSize;
+  if (!cmpResults) { $('#cmpCharts').innerHTML = ''; $('#cmpTable').innerHTML = ''; return; }
+  const rs = cmpResults.results;
+  $('#cmpCharts').innerHTML = CMP_METRICS.map(m => {
+    const max = Math.max(...rs.map(r => r[m.key])) || 1;
+    return `<div class="cmp-chart"><h4>${m.title}</h4><div class="sub">${m.better}</div>${rs.map(r =>
+      `<div class="cmp-row${r.cur ? ' cur' : ''}" title="${esc(`${r.name}: ${m.fmt(r[m.key])}`)}"><span class="lbl">${esc(r.name)}</span>
+        <span class="cmp-track"><span class="cmp-bar" style="width:${Math.max(0.5, r[m.key] / max * 78)}%"></span><span class="cmp-val">${m.fmt(r[m.key])}</span></span></div>`).join('')}</div>`;
+  }).join('');
+  $('#cmpTable').innerHTML = `<thead><tr><th>Режим (${cmpResults.size} вагонов)</th>${CMP_METRICS.map(m => `<th>${m.title}</th>`).join('')}</tr></thead><tbody>${
+    rs.map(r => `<tr${r.cur ? ' style="font-weight:700"' : ''}><td>${esc(r.name)}</td>${CMP_METRICS.map(m => `<td>${m.fmt(r[m.key])}</td>`).join('')}</tr>`).join('')}</tbody>`;
+}
+
 // ---------- действия ----------
 function correct(e) {
   const planned = fmtT(sd(e.slot));
@@ -299,7 +381,9 @@ async function importExcel(file) {
   const keys = Object.keys(rows[0]);
   const accKey = keys.find(k => /при[её]м/i.test(k));
   const typeKey = keys.find(k => k !== accKey && /тип/i.test(k));
-  const idKey = keys.find(k => k !== accKey && k !== typeKey && /вагон|номер|№/i.test(k));
+  const ktzKey = keys.find(k => k !== accKey && /ктж|ktz/i.test(k));
+  const idCandidates = keys.filter(k => ![accKey, typeKey, ktzKey].includes(k) && k.trim() !== '№'); // «№» — порядковый номер строки
+  const idKey = idCandidates.find(k => /stakaz|вагон/i.test(k)) || idCandidates.find(k => /номер|№/i.test(k));
   if (!idKey || !accKey) return alert(`Не найдены нужные столбцы: «Номер вагона» и «Дата приемки».\nВ файле: ${keys.join(', ')}`);
   const codeKeys = store.params.strategy
     .map(s => [s.code, keys.find(k => k.trim().toLowerCase() === s.code.toLowerCase())])
@@ -314,7 +398,7 @@ async function importExcel(file) {
     seen.add(id);
     const last = {};
     for (const [code, k] of codeKeys) { const d = cellDate(r[k]); if (d) last[code] = d; }
-    wagons.push({ id, type, accepted, last });
+    wagons.push({ id, type, accepted, last, ktz: ktzKey ? String(r[ktzKey]).trim() : '' });
   });
   if (!wagons.length) return alert('В файле нет ни одной строки с номером, типом (WG/WL/WS/WSb) и правильной датой приёмки.');
 
@@ -329,8 +413,8 @@ async function importExcel(file) {
 function downloadTemplate() {
   const codes = Object.fromEntries(store.params.strategy.map(s => [s.code, '']));
   const rows = [
-    { 'Номер вагона': 'WG 1', 'Тип вагона': 'WG', 'Дата приемки': '15.03.2023', ...codes },
-    { 'Номер вагона': 'WL 24', 'Тип вагона': 'WL', 'Дата приемки': '02.06.2023', ...codes },
+    { 'Номер вагона': 'WG 4-001', 'Номер КТЖ': '068/00000', 'Тип вагона': 'WG', 'Дата приемки': '15.03.2023', ...codes },
+    { 'Номер вагона': 'WL 2-024', 'Номер КТЖ': '068/00001', 'Тип вагона': 'WL', 'Дата приемки': '02.06.2023', ...codes },
   ];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Вагоны');
@@ -351,6 +435,40 @@ function loadDemo() {
   store.params.fleetSize = 142;
   store.fixed = [];
   save(); replan();
+}
+
+const loadScript = src => new Promise((ok, fail) => {
+  if ([...document.scripts].some(s => s.src === src)) return ok();
+  const s = document.createElement('script');
+  s.src = src; s.onload = ok; s.onerror = () => fail(new Error('не удалось загрузить ' + src));
+  document.head.appendChild(s);
+});
+
+// Годовой план в шаблоне «ТО план <год>»
+async function exportYear() {
+  if (!plan) return alert('Сначала загрузите вагоны.');
+  const first = plan.start.getUTCFullYear(), last = sd(plan.slots - 1).getUTCFullYear();
+  const v = prompt(`Год плана для выгрузки (${first}–${last}):`, String(Math.min(last, Math.max(first, year || first + 1))));
+  if (v == null) return;
+  const y = +v;
+  if (!Number.isInteger(y) || y < first || y > last) return alert(`Укажите год от ${first} до ${last}.`);
+  try {
+    await loadScript('https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js');
+    await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js');
+    const codes = [...new Set(['S2', 'S3', 'S4', 'S6', 'S7', ...plan.types.map(t => t.code)])]
+      .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+    const data = await PlanExport.buildYear({
+      ExcelJS, JSZip, year: y, codes,
+      wagons: fleet().map(w => ({ id: w.id, ktz: w.ktz, accepted: utc(w.accepted) })),
+      events: plan.events.map(e => ({ wagon: e.wagon, code: e.code, start: sd(e.slot), shift: plan.crewOf(e.slot) >= 0 ? plan.crewOf(e.slot) % 2 + 1 : 0 })),
+      places: +store.params.places, limit: +store.params.weekLimit || +store.params.places * 7,
+    });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([data], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+    a.download = `ТО план ${y}.xlsx`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (err) { alert('Не удалось выгрузить план: ' + err.message); }
 }
 
 function exportExcel() {
@@ -388,20 +506,27 @@ const stratRow = s => `<tr>
   <td><input name="name" value="${esc(s.name || '')}"></td>
   <td><input name="intervalDays" type="number" min="0" step="any" value="${s.intervalDays}" required></td>
   <td><input name="hours" type="number" min="0.5" step="any" value="${s.hours}" required></td>
+  <td><input name="ramp" type="number" min="0" value="${s.ramp || 0}" required></td>
   <td><button type="button" data-rm title="Удалить вид">✕</button></td></tr>`;
 
 function fillParams(p) {
+  $('#workPreset').innerHTML = '<option value="-1">Свой</option>' + WORK_PRESETS.map((x, i) => `<option value="${i}">${esc(x.name)}</option>`).join('');
   const f = $('#pform');
   for (const k of ['start', 'years', 'fleetSize', 'places', 'newWagonType', 'newWagonDate']) f[k].value = p[k];
-  f.minFill.value = p.minFill ?? 8;
-  f.pullDays.value = p.pullDays ?? 3;
+  f.minFill.value = p.minFill ?? 10;
+  f.pullDays.value = p.pullDays ?? 1;
   f.marginDays.value = p.marginDays ?? 1;
+  f.weekLimit.value = p.weekLimit ?? 70;
+  f.batchesPerWeek.value = p.batchesPerWeek ?? 7;
+  const w = p.work || { onDays: 1, offDays: 0, crews: 1, startHour: 0, hours: 24 };
+  for (const [k, n] of Object.entries(WORK_FIELDS)) f[n].value = w[k];
+  f.workPreset.value = String(WORK_PRESETS.findIndex(x => JSON.stringify(x.work) === JSON.stringify(w)));
   f.needWG.checked = !!p.needWG;
   $('#strat').innerHTML = p.strategy.map(stratRow).join('');
 }
 
 $('#openParams').onclick = () => { fillParams(store.params); $('#params').showModal(); };
-$('#addRow').onclick = () => $('#strat').insertAdjacentHTML('beforeend', stratRow({ code: '', name: '', intervalDays: 30, hours: 8 }));
+$('#addRow').onclick = () => $('#strat').insertAdjacentHTML('beforeend', stratRow({ code: '', name: '', intervalDays: 30, hours: 8, ramp: 0 }));
 $('#strat').onclick = e => { if (e.target.dataset.rm !== undefined && $('#strat').rows.length > 1) e.target.closest('tr').remove(); };
 $('#resetParams').onclick = () => fillParams({ ...DEFAULT_PARAMS, fleetSize: store.wagons.length || DEFAULT_PARAMS.fleetSize });
 $('#params').addEventListener('close', () => {
@@ -412,11 +537,13 @@ $('#params').addEventListener('close', () => {
     name: r.querySelector('[name=name]').value.trim(),
     intervalDays: +r.querySelector('[name=intervalDays]').value,
     hours: +r.querySelector('[name=hours]').value,
+    ramp: +r.querySelector('[name=ramp]').value,
   }));
   if (new Set(strategy.map(s => s.code)).size !== strategy.length) return alert('Названия видов ТО не должны повторяться. Изменения не применены.');
   if (!strategy.some(s => s.intervalDays > 0)) return alert('Хотя бы у одного вида ТО должна быть периодичность больше 0. Изменения не применены.');
   store.params = {
-    start: f.start.value, years: +f.years.value, fleetSize: +f.fleetSize.value, places: +f.places.value, minFill: +f.minFill.value, pullDays: +f.pullDays.value, marginDays: +f.marginDays.value,
+    start: f.start.value, years: +f.years.value, fleetSize: +f.fleetSize.value, places: +f.places.value, minFill: +f.minFill.value, pullDays: +f.pullDays.value, marginDays: +f.marginDays.value, weekLimit: +f.weekLimit.value, batchesPerWeek: +f.batchesPerWeek.value,
+    work: Object.fromEntries(Object.entries(WORK_FIELDS).map(([k, n]) => [k, +f[n].value])),
     needWG: f.needWG.checked, newWagonType: f.newWagonType.value, newWagonDate: f.newWagonDate.value, strategy,
   };
   depotSlot = null;
@@ -431,8 +558,14 @@ $('#file').onchange = async e => {
 };
 $('#template').onclick = downloadTemplate;
 $('#demo').onclick = loadDemo;
-$('#export').onclick = exportExcel;
+$('#export').onclick = exportYear;
+$('#exportAll').onclick = exportExcel;
 $('#tabs').onclick = e => { if (e.target.dataset.tab) { tab = e.target.dataset.tab; render(); } };
+$('#cmpRun').onclick = runCompare;
+$('#workPreset').onchange = e => {
+  const w = WORK_PRESETS[+e.target.value];
+  if (w) for (const [k, n] of Object.entries(WORK_FIELDS)) $('#pform')[n].value = w.work[k];
+};
 $('#viewSeg').onclick = e => { if (e.target.dataset.view) { view = e.target.dataset.view; render(); } };
 $('#year').onchange = e => { year = +e.target.value; render(); };
 $('#month').onchange = e => { if (e.target.value) { month = e.target.value; render(); } };

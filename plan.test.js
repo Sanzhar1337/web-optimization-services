@@ -3,7 +3,7 @@ const assert = require('assert');
 const { buildPlan } = require('./plan.js');
 
 const start = new Date('2027-01-01T00:00:00Z');
-const D = 4; // слотов в сутках
+const D = require('./plan.js').PER_DAY; // слотов в сутках
 const S2 = { code: 'S2', intervalDays: 15, hours: 5.5 };
 const S3 = { code: 'S3', intervalDays: 30, hours: 5.5 };
 const S4 = { code: 'S4', intervalDays: 90, hours: 24 };
@@ -17,19 +17,19 @@ let p = buildPlan({ wagons: [wl('A')], strategy: [S2, S3, S4, S5, S6], start, ye
 assert.deepStrictEqual(ids(p).slice(0, 7), ['A:S2@15', 'A:S3@30', 'A:S2@45', 'A:S3@60', 'A:S2@75', 'A:S4@90', 'A:S2@105']);
 assert.ok(ids(p).includes('A:S6@180'));
 assert.ok(!p.events.some(e => e.code === 'S5'));
-assert.strictEqual(p.events.find(e => e.code === 'S6').dur, 8); // 48 ч = 8 слотов по 6 ч
+assert.strictEqual(p.events.find(e => e.code === 'S6').dur, 48); // 48 ч круглосуточной работы
 assert.ok(p.events.every(e => e.gap === 15 * D));
 
-// 2. Мест в парке 2: третий вагон ждёт следующий слот, интервал > 15 дней фиксируется
+// 2. Мест в парке 2: третий вагон ждёт, пока освободится место (ТО 5,5 ч → 6 ч), интервал > 15 дней фиксируется
 p = buildPlan({ wagons: [wl('A'), wl('B'), wl('C')], strategy: [S2], start, years: 0.05, needWG: false, places: 2 });
-assert.deepStrictEqual(p.events.map(e => [e.wagon, e.slot - 15 * D]), [['A', 0], ['B', 0], ['C', 1]]);
+assert.deepStrictEqual(p.events.map(e => [e.wagon, e.slot - 15 * D]), [['A', 0], ['B', 0], ['C', 6]]);
 assert.ok(p.events[2].gap > p.maxGap);
 
 // 3. Обязательный WG: одно место держится под WG, после своего ТО он остаётся дежурить
 const wg = { id: 'G', type: 'WG', accepted: start };
 p = buildPlan({ wagons: [wl('A'), wl('B'), wg], strategy: [S2], start, years: 0.05, places: 2 });
-assert.deepStrictEqual(p.events.map(e => [e.wagon, e.slot - 15 * D]), [['G', 0], ['A', 0], ['B', 1]]);
-assert.deepStrictEqual(p.standby, [{ wagon: 'G', from: 15 * D + 1, to: 15 * D + 2 }]);
+assert.deepStrictEqual(p.events.map(e => [e.wagon, e.slot - 15 * D]), [['G', 0], ['A', 0], ['B', 6]]);
+assert.deepStrictEqual(p.standby, [{ wagon: 'G', from: 15 * D + 6, to: 15 * D + 12 }]);
 assert.ok(p.maxInDepot <= 2);
 assert.strictEqual(p.noWGSlots, 0);
 
@@ -52,7 +52,7 @@ const day = n => new Date(start.getTime() + n * 864e5);
 const fleet10 = [{ id: 'G', type: 'WG', accepted: start }, ...Array.from({ length: 10 }, (_, i) => wl(`W${i}`, day(i)))];
 p = buildPlan({ wagons: fleet10, strategy: [S2], start, years: 0.06, places: 10, minFill: 8, pullDays: 6 });
 const first = p.events.filter(e => e.slot === 15 * D);
-assert.strictEqual(p.groups[0], 8);
+assert.strictEqual(p.groups[0].size, 8);
 assert.ok(first.some(e => e.wagon === 'G'));                       // WG пришёл на своё ТО, а не просто на питание
 assert.deepStrictEqual(first.filter(e => e.wtype === 'WL').map(e => e.wagon), ['W0', 'W1', 'W2', 'W3', 'W4', 'W5', 'W6']);
 assert.ok(first.every(e => e.early <= 6 * D));
@@ -60,10 +60,81 @@ assert.ok(p.maxInDepot <= 10 && p.noWGSlots === 0);
 
 // 8. Без допуска раньше срока парк не заполняется искусственно
 p = buildPlan({ wagons: fleet10, strategy: [S2], start, years: 0.06, places: 10, minFill: 8, pullDays: 0 });
-assert.strictEqual(p.groups[0], 2);
+assert.strictEqual(p.groups[0].size, 2);
 
 // 9. Запас до срока: вагон встаёт в очередь заранее
 p = buildPlan({ wagons: [wl('A')], strategy: [S2], start, years: 0.05, needWG: false, marginDays: 1 });
 assert.strictEqual(p.events[0].slot, 14 * D);
+
+// 10. В парке ровно один WG: два WG с одним сроком не стоят вместе, второй сменяет первого
+const two = [{ id: 'G1', type: 'WG', accepted: start }, { id: 'G2', type: 'WG', accepted: start }, wl('A'), wl('B')];
+p = buildPlan({ wagons: two, strategy: [S2], start, years: 0.1, places: 10, minFill: 4, pullDays: 3 });
+assert.strictEqual(p.maxWG, 1);
+const g1 = p.events.find(e => e.wagon === 'G1'), g2 = p.events.find(e => e.wagon === 'G2');
+assert.ok(g2.slot >= g1.slot + g1.dur);
+assert.strictEqual(p.noWGSlots, 0);
+
+// 12. Лимит вагонов в неделю: 6 вагонов с одним сроком, лимит 4 — двое уходят на следующую неделю (пн)
+const mon = new Date('2027-01-04T00:00:00Z'); // понедельник
+const six = Array.from({ length: 6 }, (_, i) => wl(`L${i}`, new Date(mon.getTime() - 9 * 864e5))); // срок S2 в пятницу
+p = buildPlan({ wagons: six, strategy: [S2], start: mon, years: 0.05, needWG: false, weekLimit: 4 });
+const firstWeek = p.events.filter(e => e.slot < 7 * D).length, nextWeek = p.events.filter(e => e.slot >= 7 * D && e.slot < 14 * D);
+assert.strictEqual(firstWeek, 4);
+assert.strictEqual(nextWeek.length, 2);
+assert.ok(nextWeek.every(e => e.slot === 7 * D)); // в понедельник с утра
+assert.ok(p.maxWeek <= 4);
+
+// 13. Заходы: не больше одного в день и 7 в неделю, до 10 вагонов, ровно один WG в парке
+const fleet42 = Array.from({ length: 42 }, (_, i) => ({
+  id: `V${i}`, type: i < 5 ? 'WG' : 'WL', accepted: new Date(start.getTime() - ((i * 37) % 200) * 864e5),
+}));
+p = buildPlan({ wagons: fleet42, strategy: [S2, S3, S4, S6], start, years: 1, places: 10, minFill: 8, pullDays: 2, marginDays: 1, batchesPerWeek: 7, weekLimit: 70 });
+const perDay = new Map();
+for (const g of p.groups) { const d = Math.floor(g.slot / D); perDay.set(d, (perDay.get(d) || 0) + 1); assert.ok(g.size <= 10); }
+assert.ok(Math.max(...perDay.values()) === 1, 'больше одного захода в день');
+assert.ok(p.maxWeekBatches <= 7 && p.maxWeek <= 70);
+assert.strictEqual(p.maxWG, 1);
+assert.ok(p.maxInDepot <= 10);
+const starts = new Set(p.events.map(e => e.slot));
+assert.strictEqual(starts.size, p.groups.length); // все ТО начинаются только в моменты заходов
+
+// 14. Плавный рост: 12 вагонов, которым одновременно пора на S4; S4 не больше «прошлая неделя + 2»
+const S4r = { ...S4, ramp: 2 };
+const twelve = Array.from({ length: 12 }, (_, i) => ({ id: `R${i}`, type: 'WL', accepted: mon, last: { S4: new Date(mon.getTime() - 89 * 864e5) } }));
+p = buildPlan({ wagons: twelve, strategy: [S2, S3, S4r], start: mon, years: 0.25, needWG: false, places: 20 }); // лимит — по неделям пн–вс
+const s4 = p.events.filter(e => e.code === 'S4');
+const byWeek = [0, 0, 0, 0, 0, 0];
+for (const e of s4) if (e.slot < 6 * 7 * D) byWeek[Math.floor(e.slot / (7 * D))]++;
+assert.ok(p.events.length < 100, 'вагон не заходит на младшее ТО каждый слот');
+for (let w = 0; w < byWeek.length; w++) assert.ok(byWeek[w] <= (w ? byWeek[w - 1] : 0) + 2, `неделя ${w}: ${byWeek}`);
+assert.strictEqual(byWeek[0], 2);
+assert.ok(s4.length >= 12, 'все S4 в итоге сделаны');
+assert.deepStrictEqual(byWeek.slice(0, 3), [2, 4, 6]);
+assert.ok(s4.some(e => e.delay > 0), 'часть S4 отложена');
+assert.ok(p.events.every(e => e.gap <= p.maxGap), 'перенос S4 не ломает правило 15 дней');
+
+// 15. Режим работы 2/2, две бригады, смена 08:00–20:00: ТО только в рабочие часы, длительность — в рабочих часах
+const w22 = { onDays: 2, offDays: 2, crews: 2, startHour: 8, hours: 12 };
+p = buildPlan({ wagons: [wl('A', mon)], strategy: [S2, S6], start: mon, years: 0.6, needWG: false, work: w22 });
+assert.ok(p.events.every(e => e.slot % D >= 8 && e.slot % D < 20), 'ТО начинается только в смену');
+const s6 = p.events.find(e => e.code === 'S6');
+assert.strictEqual(s6.dur, 3 * 24 + 12); // 48 рабочих часов = 4 смены по 12 ч: с 08:00 до 20:00 четвёртого дня
+assert.strictEqual(p.workHoursWeek, 84);
+assert.strictEqual(p.crewHoursWeek, 84);
+assert.deepStrictEqual([0, 1, 2, 3, 4].map(d => p.crewOf(d * D + 9)), [0, 0, 1, 1, 0]); // бригады чередуются через 2 дня
+assert.strictEqual(p.crewOf(21), -1); // 21:00 — нерабочее время
+
+// 16. 5/2: в субботу и воскресенье ТО не начинается
+p = buildPlan({ wagons: fleet42, strategy: [S2, S3], start: mon, years: 0.3, needWG: false, work: { onDays: 5, offDays: 2, crews: 1, startHour: 8, hours: 8 } });
+assert.ok(p.events.every(e => Math.floor(e.slot / D) % 7 < 5));
+assert.strictEqual(p.workHoursWeek, 40);
+
+// 11. Недели для экспорта: ISO-недели, как в шаблоне «ТО план 2027» (52 недели, 1-я неделя с 4 января)
+const X = require('./export.js');
+assert.strictEqual(X.weeksInYear(2027), 52);
+assert.strictEqual(X.weeksInYear(2026), 53);
+assert.strictEqual(X.week1Monday(2027).toISOString().slice(0, 10), '2027-01-04');
+assert.strictEqual(X.shiftOf(new Date('2027-01-04T06:00:00Z')), 1);
+assert.strictEqual(X.shiftOf(new Date('2027-01-04T18:00:00Z')), 2);
 
 console.log('OK: все тесты планировщика прошли');
