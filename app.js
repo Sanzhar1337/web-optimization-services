@@ -19,6 +19,9 @@ const DEFAULT_PARAMS = {
   fleetSize: 142,
   places: 10,
   needWG: true,
+  minFill: 8,
+  pullDays: 3,
+  marginDays: 1,
   newWagonType: 'WL',
   newWagonDate: localToday(),
   // из файла ТО.xlsx; S0, S1 и ремонты S7+ в график не входят
@@ -102,6 +105,9 @@ function replan() {
     years: +p.years,
     places: +p.places,
     needWG: !!p.needWG,
+    minFill: +(p.minFill ?? 8),
+    pullDays: +(p.pullDays ?? 3),
+    marginDays: +(p.marginDays ?? 1),
     fixed: store.fixed.map(f => ({ ...f, date: new Date(f.date) })),
   });
   if (depotSlot == null || depotSlot >= plan.slots) depotSlot = nowSlot();
@@ -136,6 +142,9 @@ function renderStats() {
     [maxGap.toFixed(1), 'макс. интервал, дн', maxGap > ruleDays],
     [maxDelay, 'макс. задержка, ч'],
     [`${plan.maxInDepot} / ${store.params.places}`, 'макс. вагонов в парке', plan.maxInDepot > store.params.places],
+    [plan.avgFill.toFixed(1), 'в среднем вагонов, когда парк работает'],
+    [`${Math.round(plan.fullShare * 100)}%`, `времени в парке ≥ ${store.params.minFill ?? 8} ваг.`],
+    [(plan.events.reduce((m, e) => m + e.gap, 0) / Math.max(1, plan.events.length) / plan.perDay).toFixed(1), 'средний интервал между ТО, дн'],
     ...(store.params.needWG && !plan.hasWG ? [['нет WG', 'в парке нет генераторного вагона', true]] : []),
   ].map(([v, l, bad]) => `<div class="stat"><b class="${bad ? 'bad' : ''}">${v}</b><span>${esc(l)}</span></div>`).join('');
   $('#typeLegend').innerHTML = Object.entries(WAGON_TYPES).map(([t, n]) => `<span><i style="background:${typeColor(t)}"></i>${t} — ${n}</span>`).join('');
@@ -144,11 +153,15 @@ function renderStats() {
 // Состав в парке на выбранный момент
 function inDepot(x) {
   const list = [];
+  const lastOf = new Map(); // последнее ТО каждого вагона к моменту x
   for (const e of plan.events) {
     if (e.slot > x) break; // события идут по времени
+    lastOf.set(e.wagon, e);
     if (x < e.slot + e.dur) list.push({ id: e.wagon, type: e.wtype, e, until: e.slot + e.dur });
   }
-  for (const p of plan.standby) if (p.from <= x && x < p.to) list.push({ id: p.wagon, type: 'WG', until: p.to });
+  // WG после своего ТО остаётся источником питания до конца захода
+  for (const p of plan.standby) if (p.from <= x && x < p.to) list.push({ id: p.wagon, type: 'WG', e: lastOf.get(p.wagon), done: true, until: p.to });
+  list.sort((a, b) => (b.type === 'WG') - (a.type === 'WG'));
   return list;
 }
 
@@ -170,9 +183,8 @@ function renderDepot() {
     : 'Парк пуст';
   const slots = cars.map(c => {
     const { type, num } = carLabel(c.id, c.type);
-    const what = c.e
-      ? `<span class="to" style="background:${toColor(c.e.code)}">${esc(c.e.code)}</span>`
-      : '<span class="pw">питание</span>';
+    const what = !c.e ? '<span class="pw">питание</span>'
+      : `<span class="to" style="background:${toColor(c.e.code)}">${esc(c.e.code)}${c.done ? ' ✓' : ''}</span>${c.done ? ' <span class="pw">питание</span>' : ''}`;
     return `<div class="place" title="${esc(c.id)}"><div class="car" style="--c:${typeColor(type)}"><b>${esc(type)}</b><span>${esc(num)}</span></div>
       <div class="cap">${what}<br>до ${fmtT(sd(c.until))}</div></div>`;
   });
@@ -193,7 +205,7 @@ function renderGantt() {
   if (!month || month < first || month > last) month = (iso(sd(depotSlot)).slice(0, 7));
   $('#month').value = month; $('#month').min = first; $('#month').max = last;
   $('#toLegend').innerHTML = plan.types.map(t => `<span><i style="background:${toColor(t.code)}"></i>${esc(t.code)}</span>`).join('')
-    + '<span><i style="background:repeating-linear-gradient(45deg,#fde2e3 0 3px,#fff 3px 6px);border:1px solid #f3b3b6"></i>WG дежурит (питание)</span>'
+    + '<span><i style="background:repeating-linear-gradient(45deg,#fde2e3 0 3px,#fff 3px 6px);border:1px solid #f3b3b6"></i>WG после ТО даёт питание</span>'
     + '<span><i style="outline:2px solid #111;outline-offset:-2px"></i>корректировка</span>';
 
   const m0 = utc(month + '-01'), m1 = new Date(Date.UTC(m0.getUTCFullYear(), m0.getUTCMonth() + 1, 1));
@@ -381,6 +393,9 @@ const stratRow = s => `<tr>
 function fillParams(p) {
   const f = $('#pform');
   for (const k of ['start', 'years', 'fleetSize', 'places', 'newWagonType', 'newWagonDate']) f[k].value = p[k];
+  f.minFill.value = p.minFill ?? 8;
+  f.pullDays.value = p.pullDays ?? 3;
+  f.marginDays.value = p.marginDays ?? 1;
   f.needWG.checked = !!p.needWG;
   $('#strat').innerHTML = p.strategy.map(stratRow).join('');
 }
@@ -401,7 +416,7 @@ $('#params').addEventListener('close', () => {
   if (new Set(strategy.map(s => s.code)).size !== strategy.length) return alert('Названия видов ТО не должны повторяться. Изменения не применены.');
   if (!strategy.some(s => s.intervalDays > 0)) return alert('Хотя бы у одного вида ТО должна быть периодичность больше 0. Изменения не применены.');
   store.params = {
-    start: f.start.value, years: +f.years.value, fleetSize: +f.fleetSize.value, places: +f.places.value,
+    start: f.start.value, years: +f.years.value, fleetSize: +f.fleetSize.value, places: +f.places.value, minFill: +f.minFill.value, pullDays: +f.pullDays.value, marginDays: +f.marginDays.value,
     needWG: f.needWG.checked, newWagonType: f.newWagonType.value, newWagonDate: f.newWagonDate.value, strategy,
   };
   depotSlot = null;

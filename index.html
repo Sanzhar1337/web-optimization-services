@@ -176,10 +176,14 @@
       <label>Горизонт, лет<input type="number" name="years" min="1" max="30" required></label>
       <label>Размер парка (вагонов всего)<input type="number" name="fleetSize" min="1" required></label>
       <label>Мест в парке ТО одновременно<input type="number" name="places" min="1" required></label>
+      <label>Минимум вагонов в заходе<input type="number" name="minFill" min="0" required></label>
+      <label>Можно делать ТО раньше срока, дней<input type="number" name="pullDays" min="0" step="any" required></label>
+      <label>Запас до срока, дней<input type="number" name="marginDays" min="0" step="any" required></label>
       <label>Тип новых вагонов<select name="newWagonType"><option>WG</option><option>WL</option><option>WS</option><option>WSb</option></select></label>
       <label>Дата приёмки новых вагонов<input type="date" name="newWagonDate" required></label>
     </div>
     <label class="check" style="margin-top:10px"><input type="checkbox" name="needWG"> В парке обязательно должен стоять генераторный вагон WG</label>
+    <p class="hint">Чтобы парк был заполнен, ближайшие ТО подтягиваются раньше срока, но не больше чем на указанное число дней. 0 — никогда раньше срока. Запас: вагон встаёт в очередь за столько дней до срока, чтобы не превысить интервал, если парк занят. Чем больше допуск и запас, тем полнее парк и тем чаще ТО.</p>
     <p class="hint">Если размер парка больше, чем вагонов в файле, недостающие добавятся как новые. Если меньше — берутся первые N из файла.</p>
 
     <h3>Стратегия ТО — от младшего вида к старшему</h3>

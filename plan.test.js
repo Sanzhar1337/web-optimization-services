@@ -28,7 +28,7 @@ assert.ok(p.events[2].gap > p.maxGap);
 // 3. Обязательный WG: одно место держится под WG, после своего ТО он остаётся дежурить
 const wg = { id: 'G', type: 'WG', accepted: start };
 p = buildPlan({ wagons: [wl('A'), wl('B'), wg], strategy: [S2], start, years: 0.05, places: 2 });
-assert.deepStrictEqual(p.events.map(e => [e.wagon, e.slot - 15 * D]), [['A', 0], ['G', 0], ['B', 1]]);
+assert.deepStrictEqual(p.events.map(e => [e.wagon, e.slot - 15 * D]), [['G', 0], ['A', 0], ['B', 1]]);
 assert.deepStrictEqual(p.standby, [{ wagon: 'G', from: 15 * D + 1, to: 15 * D + 2 }]);
 assert.ok(p.maxInDepot <= 2);
 assert.strictEqual(p.noWGSlots, 0);
@@ -46,5 +46,24 @@ assert.ok(p.events.length > 0 && p.events.every(e => e.delay === 0));
 // 6. Нет ни одного WG при обязательном WG — это видно в результате
 p = buildPlan({ wagons: [wl('A')], strategy: [S2], start, years: 0.05 });
 assert.ok(!p.hasWG && p.noWGSlots > 0);
+
+// 7. Заполнение парка: при заходе подтягиваются ближайшие ТО (не дальше pullDays), WG всегда на ТО
+const day = n => new Date(start.getTime() + n * 864e5);
+const fleet10 = [{ id: 'G', type: 'WG', accepted: start }, ...Array.from({ length: 10 }, (_, i) => wl(`W${i}`, day(i)))];
+p = buildPlan({ wagons: fleet10, strategy: [S2], start, years: 0.06, places: 10, minFill: 8, pullDays: 6 });
+const first = p.events.filter(e => e.slot === 15 * D);
+assert.strictEqual(p.groups[0], 8);
+assert.ok(first.some(e => e.wagon === 'G'));                       // WG пришёл на своё ТО, а не просто на питание
+assert.deepStrictEqual(first.filter(e => e.wtype === 'WL').map(e => e.wagon), ['W0', 'W1', 'W2', 'W3', 'W4', 'W5', 'W6']);
+assert.ok(first.every(e => e.early <= 6 * D));
+assert.ok(p.maxInDepot <= 10 && p.noWGSlots === 0);
+
+// 8. Без допуска раньше срока парк не заполняется искусственно
+p = buildPlan({ wagons: fleet10, strategy: [S2], start, years: 0.06, places: 10, minFill: 8, pullDays: 0 });
+assert.strictEqual(p.groups[0], 2);
+
+// 9. Запас до срока: вагон встаёт в очередь заранее
+p = buildPlan({ wagons: [wl('A')], strategy: [S2], start, years: 0.05, needWG: false, marginDays: 1 });
+assert.strictEqual(p.events[0].slot, 14 * D);
 
 console.log('OK: все тесты планировщика прошли');
