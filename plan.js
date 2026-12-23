@@ -207,7 +207,8 @@
           const asDue = s => pick(s, Math.max(x, firstDue(s)), pull, true);
           const pool = st.filter(s => available(s) && !(needWG && s.wg) && firstDue(s) <= x + fillWin).map(asDue).filter(Boolean).sort((a, b) => a.first - b.first);
           for (const q of pool) {
-            if (inside.size >= Math.min(minFill, places) || !weekOk(x, true)) break;
+            // добор до minFill важнее равномерного расхода недельного лимита — проверяем только сам лимит
+            if (inside.size >= Math.min(minFill, places) || !weekOk(x, !wantFill)) break;
             const r = capped(q.t.level, x) ? asDue(q.s) : q;
             if (r) startJob(r.s, r.t, r.due, false, r.deferred);
           }

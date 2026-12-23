@@ -152,7 +152,6 @@
     </div>
 
     <div id="content" hidden style="display:grid;gap:16px">
-      <section class="card stats" id="stats"></section>
 
       <nav class="tabs" id="tabs">
         <button data-tab="depot">Состав в парке</button>
@@ -160,6 +159,7 @@
         <button data-tab="summary">Сводка</button>
         <button data-tab="fixed">Корректировки</button>
         <button data-tab="compare">Сравнение режимов</button>
+        <button data-tab="stats">Показатели</button>
       </nav>
 
       <section class="card" data-panel="depot">
@@ -212,6 +212,8 @@
       </section>
 
       <section class="card" data-panel="fixed"><div id="fixed"></div></section>
+
+      <section class="card stats" id="stats" data-panel="stats"></section>
 
       <section class="card" data-panel="compare">
         <div class="bar">

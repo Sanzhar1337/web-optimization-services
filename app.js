@@ -176,6 +176,8 @@ function replan() {
 function nowSlot() {
   const n = new Date();
   const x = Planner.slotOf(new Date(Date.UTC(n.getFullYear(), n.getMonth(), n.getDate(), n.getHours())), plan.start);
+  // сегодня раньше начала плана — показываем первую подачу, а не пустой парк в 00:00
+  if (x < 0 && plan.events.length) return plan.events[0].slot;
   return Math.min(plan.slots - 1, Math.max(0, x));
 }
 
@@ -184,7 +186,7 @@ function render() {
   document.querySelectorAll('#tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === tab));
   document.querySelectorAll('[data-panel]').forEach(s => s.hidden = s.dataset.panel !== tab);
   renderStats();
-  ({ depot: renderDepot, gantt: renderGantt, summary: renderSummary, fixed: renderFixed, compare: renderCompare })[tab]();
+  ({ depot: renderDepot, gantt: renderGantt, summary: renderSummary, fixed: renderFixed, compare: renderCompare, stats() {} })[tab](); // показатели считает renderStats выше
 }
 
 function renderStats() {
