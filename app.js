@@ -24,7 +24,7 @@ const DEFAULT_PARAMS = {
   marginDays: 1, // заход раз в день: берём тех, кому срок до следующего захода
   weekLimit: 70, // 7 заходов по 10 вагонов, из шаблона «ТО план»
   batchesPerWeek: 7,
-  work: { onDays: 2, offDays: 2, crews: 2, startHour: 8, hours: 12 }, // сейчас: 2/2, две бригады, 08:00–20:00
+  work: { onDays: 2, offDays: 2, crews: 2, shifts: 1, startHour: 8, hours: 12 }, // сейчас: 2/2, две бригады, 08:00–20:00
   newWagonType: 'WL',
   newWagonDate: localToday(),
   // из файла ТО.xlsx; S0, S1 и ремонты S7+ в график не входят
@@ -90,15 +90,18 @@ const typeFromId = id => { const m = /^(wsb|wg|wl|ws)(?![a-z])/i.exec(String(id)
 
 // Режимы работы для сравнения; первый — «как в параметрах»
 const WORK_PRESETS = [
-  { name: '2/2, 2 бригады, 08–20', work: { onDays: 2, offDays: 2, crews: 2, startHour: 8, hours: 12 } },
-  { name: '2/2, 4 бригады, круглосуточно', work: { onDays: 2, offDays: 2, crews: 2, startHour: 8, hours: 24 } },
-  { name: 'Сутки через трое, 4 бригады', work: { onDays: 1, offDays: 3, crews: 4, startHour: 8, hours: 24 } },
-  { name: '5/2, 1 смена 08–17', work: { onDays: 5, offDays: 2, crews: 1, startHour: 8, hours: 9 } },
-  { name: '5/2, 2 смены 08–24', work: { onDays: 5, offDays: 2, crews: 1, startHour: 8, hours: 16 } },
+  { name: '2/2, 1 смена 08–20', work: { onDays: 2, offDays: 2, crews: 2, shifts: 1, startHour: 8, hours: 12 } },
+  { name: '2/2, 2 смены по 12 ч (круглосуточно)', work: { onDays: 2, offDays: 2, crews: 2, shifts: 2, startHour: 8, hours: 12 } },
+  { name: 'Сутки через трое', work: { onDays: 1, offDays: 3, crews: 4, shifts: 1, startHour: 8, hours: 24 } },
+  { name: '5/2, 1 смена 08–17', work: { onDays: 5, offDays: 2, crews: 1, shifts: 1, startHour: 8, hours: 9 } },
+  { name: '5/2, 2 смены по 8 ч (08–24)', work: { onDays: 5, offDays: 2, crews: 1, shifts: 2, startHour: 8, hours: 8 } },
 ];
 // поля формы режима: имена с префиксом, чтобы не путаться с полями стратегии (там тоже есть «hours»)
-const WORK_FIELDS = { onDays: 'wOn', offDays: 'wOff', crews: 'wCrews', startHour: 'wStart', hours: 'wHours' };
-const workLabel = w => `${w.onDays}/${w.offDays}, бригад ${w.crews}, ${pad(w.startHour)}:00 +${w.hours} ч`;
+const WORK_FIELDS = { onDays: 'wOn', offDays: 'wOff', crews: 'wCrews', shifts: 'wShifts', startHour: 'wStart', hours: 'wHours' };
+// режимы, сохранённые до поля «смен в сутки», считаются односменными
+const normWork = w => w && Object.fromEntries(Object.keys(WORK_FIELDS).map(k => [k, +(w[k] ?? (k === 'shifts' ? 1 : 0))]));
+const sameWork = (a, b) => JSON.stringify(normWork(a)) === JSON.stringify(normWork(b));
+const workLabel = w => { w = normWork(w); return `${w.onDays}/${w.offDays}, ${w.shifts > 1 ? `${w.shifts} смены по` : '1 смена'} ${w.hours} ч с ${pad(w.startHour)}:00, бригад ${w.crews * w.shifts}`; };
 
 // ---------- расчёт ----------
 function fleet(size = store.params.fleetSize) {
@@ -323,9 +326,8 @@ let cmpResults = null;
 
 async function runCompare() {
   const size = Math.max(1, Math.round(+$('#cmpFleet').value || store.params.fleetSize));
-  const cur = store.params.work, same = w => JSON.stringify(w) === JSON.stringify(cur);
-  const preset = WORK_PRESETS.find(x => same(x.work));
-  const scenarios = [{ name: `${preset ? preset.name : workLabel(cur)} (сейчас)`, work: cur, cur: true }, ...WORK_PRESETS.filter(x => !same(x.work))];
+  const scenarios = cmpList().map(x => ({ ...x, name: x.name || workLabel(x.work), cur: sameWork(x.work, store.params.work) }));
+  if (!scenarios.length) return alert('Добавьте хотя бы один режим.');
   $('#cmpRun').disabled = true;
   const results = [];
   for (const [i, sc] of scenarios.entries()) {
@@ -350,8 +352,37 @@ async function runCompare() {
   renderCompare();
 }
 
+// список режимов для сравнения: сохраняется; по умолчанию — текущий режим и готовые
+function cmpList() {
+  if (!store.cmpScenarios) {
+    const cur = store.params.work;
+    store.cmpScenarios = [{ name: 'Текущий режим', work: normWork(cur) }, ...WORK_PRESETS.filter(x => !sameWork(x.work, cur)).map(x => structuredClone(x))];
+  }
+  return store.cmpScenarios;
+}
+const CMP_COLS = [['onDays', 'Работают, дн', 1, 30], ['offDays', 'Отдыхают, дн', 0, 30], ['crews', 'Бригад на смену', 1, 10],
+  ['shifts', 'Смен в сутки', 1, 4], ['startHour', 'Начало смены, ч', 0, 23], ['hours', 'Смена, ч', 1, 24]];
+function renderCmpList() {
+  $('#cmpList').innerHTML = `<thead><tr><th>Название (необязательно)</th>${CMP_COLS.map(c => `<th>${c[1]}</th>`).join('')}<th>Часов работы парка в сутки</th><th></th></tr></thead><tbody>${
+    cmpList().map((x, i) => {
+      const w = normWork(x.work);
+      return `<tr data-i="${i}"><td><input data-k="name" value="${esc(x.name || '')}" placeholder="${esc(workLabel(w))}" style="width:180px"></td>${
+        CMP_COLS.map(([k, , mn, mx]) => `<td><input data-k="${k}" type="number" min="${mn}" max="${mx}" value="${w[k]}" style="width:64px"></td>`).join('')
+      }<td>${Math.min(24, w.shifts * w.hours)}</td><td><button data-rm-cmp>✕</button></td></tr>`;
+    }).join('')}</tbody>`;
+}
+function readCmpList() {
+  store.cmpScenarios = [...$('#cmpList').tBodies[0].rows].map(r => {
+    const v = k => r.querySelector(`[data-k="${k}"]`).value;
+    const work = Object.fromEntries(CMP_COLS.map(([k, , mn, mx]) => [k, Math.min(mx, Math.max(mn, Math.round(+v(k) || mn)))]));
+    return { name: v('name').trim(), work };
+  });
+  save();
+}
+
 function renderCompare() {
   if (!$('#cmpFleet').value) $('#cmpFleet').value = store.params.fleetSize;
+  if (!$('#cmpList').contains(document.activeElement)) renderCmpList();
   if (!cmpResults) { $('#cmpCharts').innerHTML = ''; $('#cmpTable').innerHTML = ''; return; }
   const rs = cmpResults.results;
   $('#cmpCharts').innerHTML = CMP_METRICS.map(m => {
@@ -464,7 +495,9 @@ async function exportYear() {
     const data = await PlanExport.buildYear({
       ExcelJS, JSZip, year: y, codes,
       wagons: fleet().map(w => ({ id: w.id, ktz: w.ktz, accepted: utc(w.accepted) })),
-      events: plan.events.map(e => ({ wagon: e.wagon, code: e.code, start: sd(e.slot), shift: store.params.work && plan.crewOf(e.slot) >= 0 ? plan.crewOf(e.slot) % 2 + 1 : 0 })), // 0 — смена по времени суток
+      // цвет «Смена 1/2»: при нескольких сменах в сутки — смена, при одной — бригада; 0 — по времени суток
+      events: plan.events.map(e => ({ wagon: e.wagon, code: e.code, start: sd(e.slot),
+        shift: !store.params.work || plan.crewOf(e.slot) < 0 ? 0 : plan.shifts > 1 ? plan.shiftOf(e.slot) % 2 + 1 : plan.crewOf(e.slot) % 2 + 1 })),
       places: +store.params.places, limit: +store.params.weekLimit || +store.params.places * 7,
     });
     const a = document.createElement('a');
@@ -522,9 +555,9 @@ function fillParams(p) {
   f.marginDays.value = p.marginDays ?? 1;
   f.weekLimit.value = p.weekLimit ?? 70;
   f.batchesPerWeek.value = p.batchesPerWeek ?? 7;
-  const w = p.work || { onDays: 1, offDays: 0, crews: 1, startHour: 0, hours: 24 };
+  const w = normWork(p.work || { onDays: 1, offDays: 0, crews: 1, shifts: 1, startHour: 0, hours: 24 });
   for (const [k, n] of Object.entries(WORK_FIELDS)) f[n].value = w[k];
-  f.workPreset.value = String(WORK_PRESETS.findIndex(x => JSON.stringify(x.work) === JSON.stringify(w)));
+  f.workPreset.value = String(WORK_PRESETS.findIndex(x => sameWork(x.work, w)));
   f.needWG.checked = !!p.needWG;
   $('#strat').innerHTML = p.strategy.map(stratRow).join('');
 }
@@ -566,6 +599,10 @@ $('#export').onclick = exportYear;
 $('#exportAll').onclick = exportExcel;
 $('#tabs').onclick = e => { if (e.target.dataset.tab) { tab = e.target.dataset.tab; render(); } };
 $('#cmpRun').onclick = runCompare;
+$('#cmpList').addEventListener('change', readCmpList);
+$('#cmpList').onclick = e => { if (e.target.dataset.rmCmp !== undefined) { e.target.closest('tr').remove(); readCmpList(); renderCmpList(); } };
+$('#cmpAdd').onclick = () => { cmpList().push({ name: '', work: normWork(store.params.work) }); save(); renderCmpList(); };
+$('#cmpReset').onclick = () => { delete store.cmpScenarios; save(); renderCmpList(); };
 $('#workPreset').onchange = e => {
   const w = WORK_PRESETS[+e.target.value];
   if (w) for (const [k, n] of Object.entries(WORK_FIELDS)) $('#pform')[n].value = w.work[k];

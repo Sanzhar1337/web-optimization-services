@@ -124,6 +124,13 @@ assert.strictEqual(p.crewHoursWeek, 84);
 assert.deepStrictEqual([0, 1, 2, 3, 4].map(d => p.crewOf(d * D + 9)), [0, 0, 1, 1, 0]); // бригады чередуются через 2 дня
 assert.strictEqual(p.crewOf(21), -1); // 21:00 — нерабочее время
 
+// 15а. Две смены по 12 ч: парк работает круглосуточно, у ночной смены свои бригады
+p = buildPlan({ wagons: [wl('A', mon)], strategy: [S2, S6], start: mon, years: 0.6, needWG: false, work: { ...w22, shifts: 2 } });
+assert.strictEqual(p.events.find(e => e.code === 'S6').dur, 48);
+assert.strictEqual(p.workHoursWeek, 168);
+assert.strictEqual(p.crewHoursWeek, 168);
+assert.deepStrictEqual([9, 21, 24 + 9, 2 * 24 + 21].map(h => [p.shiftOf(h), p.crewOf(h)]), [[0, 0], [1, 2], [0, 0], [1, 3]]);
+
 // 16. 5/2: в субботу и воскресенье ТО не начинается
 p = buildPlan({ wagons: fleet42, strategy: [S2, S3], start: mon, years: 0.3, needWG: false, work: { onDays: 5, offDays: 2, crews: 1, startHour: 8, hours: 8 } });
 assert.ok(p.events.every(e => Math.floor(e.slot / D) % 7 < 5));

@@ -183,6 +183,13 @@
           <button id="cmpRun" class="primary" style="background:var(--navy);color:#fff;border-color:var(--navy)">Сравнить режимы</button>
           <span class="hint" id="cmpStatus">Остальные параметры — как в «Параметрах». Расчёт каждого режима — около секунды.</span>
         </div>
+        <h3 style="font-size:14px;margin:4px 0 8px">Режимы для сравнения</h3>
+        <div class="scroll" style="max-height:none"><table id="cmpList"></table></div>
+        <div class="bar" style="margin-top:8px">
+          <button id="cmpAdd">+ Добавить режим</button>
+          <button id="cmpReset">Вернуть стандартный список</button>
+          <span class="hint">Бригады работают по очереди со сдвигом на «работают, дн». 2 смены по 12 ч — круглосуточно. Всего бригад = бригад на смену × смен в сутки.</span>
+        </div>
         <div id="cmpCharts" class="cmp-grid"></div>
         <div class="scroll" style="margin-top:14px"><table id="cmpTable"></table></div>
       </section>
@@ -212,10 +219,11 @@
 
     <h3>Режим работы бригад</h3>
     <label>Готовый режим<select name="workPreset" id="workPreset"><option value="-1">Свой</option></select></label>
-    <div class="grid" style="grid-template-columns:repeat(5,1fr);margin-top:8px">
+    <div class="grid" style="grid-template-columns:repeat(6,1fr);margin-top:8px">
       <label>Работают, дней<input type="number" name="wOn" min="1" required></label>
       <label>Отдыхают, дней<input type="number" name="wOff" min="0" required></label>
-      <label>Бригад<input type="number" name="wCrews" min="1" required></label>
+      <label>Бригад на смену<input type="number" name="wCrews" min="1" required></label>
+      <label>Смен в сутки<input type="number" name="wShifts" min="1" max="4" required></label>
       <label>Начало смены, час<input type="number" name="wStart" min="0" max="23" required></label>
       <label>Смена, часов<input type="number" name="wHours" min="1" max="24" required></label>
     </div>

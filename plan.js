@@ -19,8 +19,9 @@
   // strategy: [{ code, intervalDays, hours }] — от младшего вида к старшему; intervalDays <= 0 — вид не планируется.
   //           Старший вид заменяет младшие и обнуляет их отсчёт. Интервал младшего вида = макс. дней между любыми ТО.
   // fixed:    [{ wagon, code, date: Date }] — ручные корректировки: ТО начинается именно тогда
-  // work:     { onDays, offDays, crews, startHour, hours } — бригада работает onDays и отдыхает offDays, бригады идут
-  //           друг за другом со сдвигом на onDays (2/2 и 2 бригады = каждый день); смена с startHour длиной hours.
+  // work:     { onDays, offDays, crews, shifts, startHour, hours } — бригада работает onDays и отдыхает offDays, бригады идут
+  //           друг за другом со сдвигом на onDays (2/2 и 2 бригады = каждый день); shifts смен подряд по hours часов
+  //           начиная с startHour (2 смены по 12 ч = круглосуточно), на каждую смену свой набор из crews бригад.
   //           Цикл отсчитывается от понедельника недели начала плана (5/2 = пн–пт). Не задан — круглосуточно.
   function buildPlan({ wagons, strategy, start, years, fixed = [], places = 10, needWG = true, minFill = 0, pullDays = 0, marginDays = 0, weekLimit = 0, batchesPerWeek = 0, work = null }) {
     const slots = Math.round(years * 365.25) * PER_DAY;
@@ -225,7 +226,7 @@
       events, standby, groups, slots, types, start, perDay: PER_DAY, slotHours: SLOT_H,
       maxGap: types.length ? types[0].interval : 0, maxInDepot, maxWG, noWGSlots, hasWG,
       maxWeek: Math.max(0, ...weekUsed), maxWeekBatches: Math.max(0, ...weekBatches), avgFill: busySlots ? filledSum / busySlots : 0,
-      crewOf: cal.crewOf, workHoursWeek: cal.workHoursWeek, crewHoursWeek: cal.crewHoursWeek,
+      crewOf: cal.crewOf, shiftOf: cal.shiftOf, shifts: cal.shifts, workHoursWeek: cal.workHoursWeek, crewHoursWeek: cal.crewHoursWeek,
     };
   }
 
@@ -234,15 +235,24 @@
     const weekOff = ((start.getUTCDay() + 6) % 7) * PER_DAY + Math.floor(start.getUTCHours() / SLOT_H);
     const on = Math.max(1, +(work && work.onDays) || 1), cycle = on + Math.max(0, +(work && work.offDays) || 0);
     const crews = work ? Math.max(1, Math.round(+work.crews || 1)) : 1;
-    const len = work ? Math.min(PER_DAY, Math.max(1, Math.round(+work.hours / SLOT_H))) : PER_DAY;
+    const shifts = work ? Math.max(1, Math.round(+work.shifts || 1)) : 1;
+    const shiftLen = work ? Math.min(PER_DAY, Math.max(1, Math.round(+work.hours / SLOT_H))) : PER_DAY;
+    const len = Math.min(PER_DAY, shifts * shiftLen);
     const from = work ? Math.round((+work.startHour || 0) / SLOT_H) % PER_DAY : 0;
     const crewOn = (d, b) => (((d - b * on) % cycle) + cycle) % cycle < on;
-    // бригада, чья смена идёт в слот x (-1 — нерабочее время)
-    const crewOf = x => {
+    // смена (0..shifts-1) и бригада, работающие в слот x; -1 — нерабочее время
+    const shiftOf = x => {
       if (!work) return 0;
-      const t = x + weekOff - from, d = Math.floor(t / PER_DAY);
-      if (t - d * PER_DAY >= len) return -1;
-      for (let b = 0; b < crews; b++) if (crewOn(d, b)) return b;
+      const t = x + weekOff - from, d = Math.floor(t / PER_DAY), off = t - d * PER_DAY;
+      if (off >= len) return -1;
+      for (let b = 0; b < crews; b++) if (crewOn(d, b)) return Math.floor(off / shiftLen);
+      return -1;
+    };
+    const crewOf = x => {
+      const sh = shiftOf(x);
+      if (sh < 0 || !work) return sh;
+      const d = Math.floor((x + weekOff - from) / PER_DAY);
+      for (let b = 0; b < crews; b++) if (crewOn(d, b)) return sh * crews + b;
       return -1;
     };
     const workArr = new Uint8Array(slots), cum = new Int32Array(slots + 1);
@@ -261,7 +271,7 @@
       for (let b = 0; b < crews; b++) if (crewOn(d, b)) n++;
       if (n) open += len; crewH += n * len;
     }
-    return { work: workArr, endOf, crewOf, weekOff, workHoursWeek: open * SLOT_H / cycle, crewHoursWeek: crewH * SLOT_H / cycle };
+    return { work: workArr, endOf, crewOf, shiftOf, shifts, weekOff, workHoursWeek: open * SLOT_H / cycle, crewHoursWeek: crewH * SLOT_H / cycle };
   }
 
   const api = { buildPlan, slotOf, slotDate, SLOT_H, PER_DAY };
