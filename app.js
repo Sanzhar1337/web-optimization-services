@@ -3,6 +3,7 @@ const KEY = 'wagon-to-plan-v2';
 const WAGON_TYPES = { WG: 'генераторный', WL: 'плацкарт', WS: 'купе', WSb: 'инвалидный / служебный' };
 const TO_COLORS = ['#2a9d8f', '#1d6fe0', '#e8590c', '#8e44ad', '#c62828', '#6d4c41'];
 const MONTHS = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+const MONTH_NAMES = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
 const DAY = 864e5;
 
 const pad = n => String(n).padStart(2, '0');
@@ -236,8 +237,17 @@ function renderDepot() {
 
 function renderGantt() {
   const first = iso(plan.start).slice(0, 7), last = iso(sd(plan.slots - 1)).slice(0, 7);
-  if (!month || month < first || month > last) month = (iso(sd(depotSlot)).slice(0, 7));
-  $('#month').value = month; $('#month').min = first; $('#month').max = last;
+  if (!month) month = iso(sd(depotSlot)).slice(0, 7);
+  month = month < first ? first : month > last ? last : month;
+  const [y, m] = month.split('-').map(Number), y0 = +first.slice(0, 4), y1 = +last.slice(0, 4);
+  $('#yearSel').innerHTML = Array.from({ length: y1 - y0 + 1 }, (_, i) => y0 + i).map(v => `<option ${v === y ? 'selected' : ''}>${v}</option>`).join('');
+  // месяцы вне горизонта плана недоступны
+  $('#monthSel').innerHTML = MONTH_NAMES.map((n, i) => {
+    const k = `${y}-${pad(i + 1)}`;
+    return `<option value="${i + 1}" ${i + 1 === m ? 'selected' : ''} ${k < first || k > last ? 'disabled' : ''}>${n}</option>`;
+  }).join('');
+  $('#prevMonth').disabled = month <= first;
+  $('#nextMonth').disabled = month >= last;
   $('#toLegend').innerHTML = plan.types.map(t => `<span><i style="background:${toColor(t.code)}"></i>${esc(t.code)}</span>`).join('')
     + '<span><i style="background:repeating-linear-gradient(45deg,#fde2e3 0 3px,#fff 3px 6px);border:1px solid #f3b3b6"></i>WG после ТО даёт питание</span>'
     + '<span><i style="outline:2px solid #111;outline-offset:-2px"></i>корректировка</span>';
@@ -609,7 +619,12 @@ $('#workPreset').onchange = e => {
 };
 $('#viewSeg').onclick = e => { if (e.target.dataset.view) { view = e.target.dataset.view; render(); } };
 $('#year').onchange = e => { year = +e.target.value; render(); };
-$('#month').onchange = e => { if (e.target.value) { month = e.target.value; render(); } };
+// выбор месяца: стрелки и отдельные списки; выход за горизонт плана прижимается к его краю (renderGantt)
+const setMonth = (y, m) => { const d = new Date(Date.UTC(y, m - 1, 1)); month = iso(d).slice(0, 7); render(); };
+$('#monthSel').onchange = e => setMonth(+$('#yearSel').value, +e.target.value);
+$('#yearSel').onchange = e => setMonth(+e.target.value, +$('#monthSel').value);
+$('#prevMonth').onclick = () => { const [y, m] = month.split('-').map(Number); setMonth(y, m - 1); };
+$('#nextMonth').onclick = () => { const [y, m] = month.split('-').map(Number); setMonth(y, m + 1); };
 const setSlot = x => { depotSlot = Math.min(plan.slots - 1, Math.max(0, x)); render(); };
 $('#prevSlot').onclick = () => setSlot(depotSlot - 1);
 $('#nextSlot').onclick = () => setSlot(depotSlot + 1);

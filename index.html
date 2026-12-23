@@ -75,6 +75,10 @@
   #gantt td.pw { background:repeating-linear-gradient(45deg,#fde2e3 0 4px,#fff 4px 8px); color:#a3222a; }
   .tchip { display:inline-block; font-size:10px; font-weight:700; padding:0 4px; border-radius:3px; color:#173017; background:var(--c); margin-right:4px; }
   .empty { color:var(--muted); padding:40px; text-align:center; }
+  .monthpick { display:flex; gap:6px; align-items:center; }
+  .monthpick select { font:inherit; padding:6px 10px; border:1px solid var(--line); border-radius:7px; background:#fff; color:var(--text); cursor:pointer; }
+  .monthpick #monthSel { min-width:120px; }
+  .monthpick button:disabled { opacity:.4; cursor:default; }
   .cmp-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(330px,1fr)); gap:14px; }
   .cmp-chart h4 { margin:0 0 2px; font-size:13px; }
   .cmp-chart .sub { color:var(--muted); font-size:11px; margin-bottom:8px; }
@@ -156,7 +160,12 @@
 
       <section class="card" data-panel="gantt">
         <div class="bar">
-          <label style="display:flex;gap:6px;align-items:center">Месяц <input type="month" id="month"></label>
+          <div class="monthpick">
+            <button id="prevMonth" title="Предыдущий месяц" aria-label="Предыдущий месяц">◀</button>
+            <select id="monthSel" aria-label="Месяц"></select>
+            <select id="yearSel" aria-label="Год"></select>
+            <button id="nextMonth" title="Следующий месяц" aria-label="Следующий месяц">▶</button>
+          </div>
           <div class="legend" id="toLegend"></div>
         </div>
         <p class="hint" style="margin:0 0 8px">Клик по ТО — перенести его или внести фактическую дату и время. Следующие ТО пересчитаются.</p>
