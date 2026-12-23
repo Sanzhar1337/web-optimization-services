@@ -200,6 +200,13 @@ function renderStats() {
   $('#typeLegend').innerHTML = Object.entries(WAGON_TYPES).map(([t, n]) => `<span><i style="background:${typeColor(t)}"></i>${t} — ${n}</span>`).join('');
 }
 
+// Смена ТО (1 или 2), как в выгрузке: при нескольких сменах в сутки — смена, при одной — бригада; без режима — день/ночь
+function shiftNo(x) {
+  const crew = store.params.work ? plan.crewOf(x) : -1;
+  if (crew < 0) { const h = sd(x).getUTCHours(); return h >= 6 && h < 18 ? 1 : 2; }
+  return (plan.shifts > 1 ? plan.shiftOf(x) : crew) % 2 + 1;
+}
+
 // Состав в парке на выбранный момент
 function inDepot(x) {
   const list = [];
@@ -285,8 +292,8 @@ function renderGantt() {
   $('#prevMonth').disabled = cols[0].a <= pStart;
   $('#nextMonth').disabled = cols[cols.length - 1].b >= pEnd;
   $('#periodLabel').textContent = gView === 'week' ? `${fmt(cols[0].a)} — ${fmt(addDays(cols[6].b, -1))}` : '';
-  $('#toLegend').innerHTML = plan.types.map(t => `<span><i style="background:${toColor(t.code)}"></i>${esc(t.code)}</span>`).join('')
-    + '<span><i style="outline:2px solid #111;outline-offset:-2px"></i>корректировка</span>';
+  $('#toLegend').innerHTML = '<span><i style="background:#DDEBF7"></i>Смена 1</span><span><i style="background:#FCE4D6"></i>Смена 2</span>'
+    + '<span><i style="background:#EFEFEF"></i>вагон ещё не поступил</span><span><i style="outline:2px solid #111;outline-offset:-2px"></i>корректировка</span>';
 
   // столбцы в слотах плана
   const xs = cols.map(c => [Planner.slotOf(c.a, plan.start), Planner.slotOf(c.b, plan.start)]);
@@ -304,32 +311,45 @@ function renderGantt() {
     }
   }
 
-  // шапка: для недель — строка месяцев (неделя относится к месяцу своего четверга) и номера недель
-  let head = '<thead>';
+  // счётчики: сколько ТО каждого вида начинается в столбце (как строки S2…S7 в шаблоне)
+  const codes = plan.types.map(t => t.code);
+  const counts = codes.map(() => new Array(cols.length).fill(0));
+  for (const r of cells.values()) r.forEach((c, i) => { if (c) for (const e of c.starts) counts[e.level][i]++; });
+
+  // шапка как в Excel-шаблоне: легенда смен + месяцы, номера недель/дни, счётчики по видам, заголовки столбцов
+  const n = cols.length, L = `<th colspan="3" class="lh">`;
+  let top = '', labels = '';
   if (cols[0].week) {
     const groups = [];
     for (const c of cols) { const mm = addDays(c.a, 3).getUTCMonth(); const g = groups[groups.length - 1]; if (g && g.m === mm) g.n++; else groups.push({ m: mm, n: 1 }); }
-    head += `<tr><th rowspan="2">Вагон</th>${groups.map(g => `<th colspan="${g.n}">${MONTHS[g.m]}</th>`).join('')}</tr><tr>`;
-    // ISO-номер недели: год недели — год её четверга
-    const isoWeek = c => Math.round((c.a - PlanExport.week1Monday(addDays(c.a, 3).getUTCFullYear())) / (7 * DAY)) + 1;
-    head += cols.map(c => `<th title="${fmt(c.a)} — ${fmt(addDays(c.b, -1))}">${isoWeek(c)}</th>`).join('');
+    top = groups.map(g => `<th colspan="${g.n}" class="mon">${MONTH_NAMES[g.m]}</th>`).join('');
+    const isoWeek = c => Math.round((c.a - PlanExport.week1Monday(addDays(c.a, 3).getUTCFullYear())) / (7 * DAY)) + 1; // год недели — год её четверга
+    labels = cols.map(c => `<th title="${fmt(c.a)} — ${fmt(addDays(c.b, -1))}">${isoWeek(c)}</th>`).join('');
   } else {
-    head += '<tr><th>Вагон</th>' + cols.map(c => {
+    top = `<th colspan="${n}" class="mon">${gView === 'week' ? `${fmt(cols[0].a)} — ${fmt(addDays(cols[n - 1].b, -1))}` : `${MONTH_NAMES[cols[0].a.getUTCMonth()]} ${cols[0].a.getUTCFullYear()}`}</th>`;
+    labels = cols.map(c => {
       const wd = WEEKDAYS[(c.a.getUTCDay() + 6) % 7], off = (c.a.getUTCDay() + 6) % 7 >= 5 ? ' class="wkend"' : '';
       return gView === 'week' ? `<th${off}>${wd} ${fmt(c.a).slice(0, 5)}</th>` : `<th${off} title="${wd}, ${fmt(c.a)}">${c.a.getUTCDate()}</th>`;
     }).join('');
   }
-  head += '</tr></thead>';
+  const head = '<thead>'
+    + `<tr><th colspan="3" class="lh legend-shifts"><span class="s1">Смена 1</span><span class="s2">Смена 2</span></th>${top}</tr>`
+    + `<tr>${L}${cols[0].week ? 'Неделя' : 'День'}</th>${labels}</tr>`
+    + codes.map((code, k) => `<tr class="cnt">${L}${esc(code)}</th>${counts[k].map(v => `<td>${v}</td>`).join('')}</tr>`).join('')
+    + `<tr class="cols"><th class="c1">№</th><th class="c2">KTZH №</th><th class="c3">STAKAZ №</th><th colspan="${n}"></th></tr>`
+    + '</thead>';
 
-  const body = fleet().map(f => {
-    const row = cells.get(f.id) || [];
-    return `<tr><td><span class="tchip" style="--c:${typeColor(f.type)}">${f.type}</span>${esc(f.id)}</td>${cols.map((col, i) => {
+  const body = fleet().map((f, wi) => {
+    const row = cells.get(f.id) || [], acc = utc(f.accepted);
+    return `<tr><td class="c1">${wi + 1}</td><td class="c2">${esc(f.ktz || '')}</td><td class="c3">${esc(f.id)}</td>${cols.map((col, i) => {
       const c = row[i];
-      if (!c) return '<td></td>';
+      if (!c) return acc >= col.b ? '<td class="gray"></td>' : '<td></td>';
       const e = c.starts[0] || c.cover;
-      const tip = (c.starts.length ? c.starts : [c.cover]).map(e => `${e.code}: ${fmtT(sd(e.slot))} — ${fmtT(sd(e.slot + e.dur))}; интервал ${(e.gap / plan.perDay).toFixed(1)} дн.${e.delay ? `; задержка ${Math.round(e.delay * plan.slotHours)} ч` : ''}${e.fixed ? '; корректировка' : ''}`).join('\n');
+      const tip = (c.starts.length ? c.starts : [c.cover]).map(e => `${e.code}: ${fmtT(sd(e.slot))} — ${fmtT(sd(e.slot + e.dur))}; смена ${shiftNo(e.slot)}; интервал ${(e.gap / plan.perDay).toFixed(1)} дн.${e.delay ? `; задержка ${Math.round(e.delay * plan.slotHours)} ч` : ''}${e.fixed ? '; корректировка' : ''}`).join('\n');
+      // начало ТО — вид текстом, продолжение долгого ТО — только фон смены
       const text = c.starts.map(e => esc(e.code)).join('/') + (gView === 'week' && c.starts.length ? ` <small>${pad(sd(c.starts[0].slot).getUTCHours())}:00</small>` : '');
-      return `<td class="ev${c.starts.some(e => e.fixed) ? ' fx' : ''}" data-ev="${e.idx}" title="${esc(tip)}" style="background:${toColor(c.cover.code)}">${text}</td>`;
+      const cls = `ev s${shiftNo(e.slot)}${c.starts.length ? '' : ' cont'}${c.starts.some(e => e.fixed) ? ' fx' : ''}`;
+      return `<td class="${cls}" data-ev="${e.idx}" title="${esc(tip)}">${text}</td>`;
     }).join('')}</tr>`;
   }).join('');
   $('#gantt').className = `v-${gView}`;
@@ -561,8 +581,7 @@ async function exportYear() {
       ExcelJS, JSZip, year: y, codes,
       wagons: fleet().map(w => ({ id: w.id, ktz: w.ktz, accepted: utc(w.accepted) })),
       // цвет «Смена 1/2»: при нескольких сменах в сутки — смена, при одной — бригада; 0 — по времени суток
-      events: plan.events.map(e => ({ wagon: e.wagon, code: e.code, start: sd(e.slot),
-        shift: !store.params.work || plan.crewOf(e.slot) < 0 ? 0 : plan.shifts > 1 ? plan.shiftOf(e.slot) % 2 + 1 : plan.crewOf(e.slot) % 2 + 1 })),
+      events: plan.events.map(e => ({ wagon: e.wagon, code: e.code, start: sd(e.slot), shift: shiftNo(e.slot) })),
       places: +store.params.places, limit: +store.params.weekLimit || +store.params.places * 7,
     });
     const a = document.createElement('a');

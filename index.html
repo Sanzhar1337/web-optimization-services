@@ -66,16 +66,32 @@
   th { background:#f2f5f9; position:sticky; top:0; z-index:1; }
   td:first-child, th:first-child { text-align:left; }
   tr.total td { font-weight:700; background:#f7f9fb; }
-  #gantt td, #gantt th { padding:0; min-width:26px; width:26px; height:22px; text-align:center; font-size:10px; }
-  #gantt tbody td:first-child, #gantt thead tr:first-child th:first-child { width:auto; padding:0 8px; position:sticky; left:0; background:#fff; z-index:2; font-size:12px; }
-  #gantt thead tr:first-child th:first-child { background:#f2f5f9; z-index:3; }
-  #gantt td.ev { color:#fff; font-weight:700; cursor:pointer; }
-  #gantt.v-week td, #gantt.v-week th { min-width:92px; width:92px; font-size:11px; }
-  #gantt.v-week td small { font-weight:400; opacity:.9; }
+  /* «График ТО» в стиле Excel-шаблона «ТО план»: текст вида ТО, фон — смена */
+  #gantt { font:12px Calibri, "Segoe UI", sans-serif; color:#1f2a37; }
+  #gantt td, #gantt th { border:1px solid #bfbfbf; padding:0; min-width:28px; width:28px; height:20px; text-align:center; white-space:nowrap; }
+  #gantt thead { position:sticky; top:0; z-index:4; background:#fff; }
+  #gantt thead th { background:#fff; font-weight:700; position:static; } /* липнет вся шапка целиком, а не отдельные ячейки */
+  #gantt thead th.mon { font-weight:700; }
+  #gantt thead .cnt td { background:#fff; font-weight:400; }
+  #gantt .lh { position:sticky; left:0; z-index:5; background:#fff; text-align:right; padding:0 6px; min-width:224px; font-weight:700; }
+  #gantt .legend-shifts { text-align:left; padding:0; }
+  #gantt .legend-shifts span { display:inline-block; padding:0 8px; line-height:20px; }
+  #gantt .s1 { background:#DDEBF7 !important; }
+  #gantt .s2 { background:#FCE4D6 !important; }
+  #gantt td.gray { background:#EFEFEF; }
+  #gantt .c1, #gantt .c2, #gantt .c3 { position:sticky; z-index:2; background:#fff; padding:0 4px; }
+  #gantt .c1 { left:0; min-width:34px; width:34px; text-align:right; }
+  #gantt .c2 { left:34px; min-width:86px; width:86px; text-align:left; }
+  #gantt .c3 { left:120px; min-width:104px; width:104px; text-align:left; }
+  #gantt thead .cols th { text-align:left; }
+  #gantt thead .cols th.c1, #gantt thead .cols th.c2, #gantt thead .cols th.c3 { z-index:5; }
+  #gantt td.ev { cursor:pointer; }
+  #gantt td.ev.cont { opacity:.55; }
+  #gantt td.fx { outline:2px solid #111; outline-offset:-2px; }
+  #gantt.v-week td, #gantt.v-week th { min-width:92px; width:92px; }
+  #gantt.v-week td small { color:#555; }
   #gantt.v-quarter td, #gantt.v-quarter th { min-width:44px; width:44px; }
   #gantt th.wkend { color:#c62828; }
-  #gantt thead tr:nth-child(2) th { top:23px; } /* вторая строка шапки (номера недель) прилипает под строкой месяцев */
-  #gantt td.fx { outline:2px solid #111; outline-offset:-2px; }
   .tchip { display:inline-block; font-size:10px; font-weight:700; padding:0 4px; border-radius:3px; color:#173017; background:var(--c); margin-right:4px; }
   .empty { color:var(--muted); padding:40px; text-align:center; }
   .monthpick { display:flex; gap:6px; align-items:center; }
