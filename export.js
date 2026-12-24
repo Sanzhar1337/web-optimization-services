@@ -13,15 +13,18 @@
   // ISO-неделя: понедельник 1-й недели года и число недель в году
   const week1Monday = y => { const d = new Date(Date.UTC(y, 0, 4)); return new Date(d - ((d.getUTCDay() + 6) % 7) * DAY); };
   const weeksInYear = y => Math.round((week1Monday(y + 1) - week1Monday(y)) / (7 * DAY));
+  // «Неделя 0»: план начался в первые дни года, которые по ISO относятся к прошлому году (1–3 января 2027)
+  const leadWeeks = (y, from) => from && from.getUTCFullYear() === y && from < week1Monday(y) ? 1 : 0;
   // Смена 1 — дневная (06:00–18:00), Смена 2 — ночная
   const shiftOf = d => (d.getUTCHours() >= 6 && d.getUTCHours() < 18 ? 1 : 2);
   const colName = n => { let s = ''; for (n++; n; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + (n - 1) % 26) + s; return s; };
   const xmlEsc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
   // year: ISO-год; wagons: [{ id, ktz, accepted: Date }] в нужном порядке; events: [{ wagon, code, start: Date }];
-  // codes: виды ТО для строк-счётчиков; limit — лимит вагонов в неделю
-  async function buildYear({ ExcelJS, JSZip, year, wagons, events, codes, limit, places }) {
-    const W = weeksInYear(year), mon1 = week1Monday(year);
+  // from — начало плана (для «недели 0»); codes: виды ТО для строк-счётчиков; limit — лимит вагонов в неделю
+  async function buildYear({ ExcelJS, JSZip, year, from: planStart, wagons, events, codes, limit, places }) {
+    const lead = leadWeeks(year, planStart), W = weeksInYear(year) + lead, mon1 = new Date(week1Monday(year) - lead * 7 * DAY);
+    const weekNo = w => w + 1 - lead, monthOf = w => w < lead ? 0 : new Date(+mon1 + (w * 7 + 3) * DAY).getUTCMonth();
     const weekIdx = d => Math.floor((d - mon1) / (7 * DAY)); // 0..W-1 в пределах года
     const C0 = 3;                                            // первая колонка недель (D), 0-based
     // строки: 3.. — счётчики по видам, затем «Всего», затем заголовок и вагоны
@@ -63,15 +66,15 @@
     // месяцы над неделями: неделя относится к месяцу своего четверга
     let from = 0;
     for (let w = 0; w <= W; w++) {
-      const m = w < W ? new Date(+mon1 + (w * 7 + 3) * DAY).getUTCMonth() : -1;
-      const prev = new Date(+mon1 + (from * 7 + 3) * DAY).getUTCMonth();
+      const m = w < W ? monthOf(w) : -1;
+      const prev = monthOf(from);
       if (w === W || m !== prev) {
         if (w - 1 > from) ws.mergeCells(1, C0 + from + 1, 1, C0 + w);
         set(1, C0 + from, MONTHS[prev], { font: { bold: true }, ...center });
         from = w;
       }
     }
-    for (let w = 0; w < W; w++) set(2, C0 + w, w + 1, center);
+    for (let w = 0; w < W; w++) set(2, C0 + w, weekNo(w), center);
 
     // счётчики по видам ТО
     codes.forEach((code, i) => {
@@ -124,8 +127,8 @@
     const range = `'${sheetName}'!$D$${codeRow0}:$${colName(C0 + W - 1)}$${codeRow0 + codes.length - 1}`;
     for (let w = 0; w < W; w++) {
       const r = 6 + w;
-      ls.getCell(r, 1).value = w + 1;
-      codes.forEach((_, i) => { ls.getCell(r, 2 + i).value = { formula: `INDEX(${range},${i + 1},$A${r})`, result: counts[i][w] }; });
+      ls.getCell(r, 1).value = weekNo(w);
+      codes.forEach((_, i) => { ls.getCell(r, 2 + i).value = { formula: `INDEX(${range},${i + 1},$A${r}${lead ? '+1' : ''})`, result: counts[i][w] }; });
       ls.getCell(r, 2 + codes.length).value = { formula: `SUM(B${r}:${colName(codes.length)}${r})`, result: counts.reduce((m, c) => m + c[w], 0) };
       ls.getCell(r, 2 + codes.length).font = { bold: true };
       ls.getCell(r, 3 + codes.length).value = { formula: '$B$2', result: limit };
@@ -134,15 +137,15 @@
 
     // ExcelJS не умеет диаграммы — дописываем её в готовый файл
     const zip = await JSZip.loadAsync(await wb.xlsx.writeBuffer());
-    await addChart(zip, { loadName, codes, counts, limit, W, year });
+    await addChart(zip, { loadName, codes, counts, limit, W, lead, year });
     return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
   }
 
-  function chartXml({ loadName, codes, counts, limit, W, year }) {
+  function chartXml({ loadName, codes, counts, limit, W, lead, year }) {
     const q = `'${loadName.replace(/'/g, "''")}'`, last = 5 + W;
     const ref = (c, r1, r2) => `${q}!$${c}$${r1}${r2 ? `:$${c}$${r2}` : ''}`;
     const cache = vals => `<c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="${vals.length}"/>${vals.map((v, i) => `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`).join('')}</c:numCache>`;
-    const weeks = Array.from({ length: W }, (_, i) => i + 1);
+    const weeks = Array.from({ length: W }, (_, i) => i + 1 - lead);
     const cat = `<c:cat><c:numRef><c:f>${ref('A', 6, last)}</c:f>${cache(weeks)}</c:numRef></c:cat>`;
     const tx = (col, name) => `<c:tx><c:strRef><c:f>${ref(col, 5)}</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>${xmlEsc(name)}</c:v></c:pt></c:strCache></c:strRef></c:tx>`;
     const bars = codes.map((code, i) => {
@@ -209,7 +212,7 @@
     zip.file('[Content_Types].xml', ct);
   }
 
-  const api = { buildYear, weeksInYear, week1Monday, shiftOf };
+  const api = { buildYear, weeksInYear, week1Monday, leadWeeks, shiftOf };
   if (typeof module !== 'undefined') module.exports = api;
   else root.PlanExport = api;
 })(this);
