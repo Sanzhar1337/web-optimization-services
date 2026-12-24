@@ -5,6 +5,7 @@
 (function () {
   const USERS = [
     {"login": "planner", "salt": "04cbd2b2f90d64fbbb9e54013480e9c8", "hash": "1a61c85fad17125c10b4f49d4a4daf27092289fedce3c9a9a61dbe64a95a6707"},
+    {"login": "sultan", "salt": "25f04a1652966ab8e83f99dacb73067f", "hash": "abe2ce1aab5c28d97a1e6ccc5ba973ffb43daa360d400185609003596f13ab11"},
   ];
   const KEY = 'to-plan-session', ROUNDS = 200000;
   const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
