@@ -5,7 +5,7 @@
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const SHIFT_FILL = { 1: 'FFDDEBF7', 2: 'FFFCE4D6' }; // цвета смен из шаблона
   const GRAY = 'FFEFEFEF';                              // вагон ещё не поступил
-  const BAR_COLORS = ['2A9D8F', '1D6FE0', 'E8590C', '8E44AD', 'C62828', '6D4C41', '7F7F7F'];
+  const BAR_COLORS = ['2A9D8F', '1D6FE0', 'E8590C', '8E44AD', 'C62828', '6D4C41', '7F7F7F', 'F2A600', '3B4A5E'];
   const thin = { style: 'thin', color: { indexed: 64 } };
   const BORDER = { top: thin, left: thin, bottom: thin, right: thin };
   const fill = argb => ({ type: 'pattern', pattern: 'solid', fgColor: { argb } });
@@ -141,6 +141,78 @@
     return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
   }
 
+  // Клетки таблицы: `${вагон}|${колонка}` -> { codes, shift }. Колонки — отрезки времени { a, b }, ТО относится к колонке, где началось
+  function gridCells(cols, events) {
+    const cells = new Map();
+    for (const e of events) {
+      const i = cols.findIndex(c => e.start >= c.a && e.start < c.b);
+      if (i < 0) continue;
+      const k = `${e.wagon}|${i}`;
+      if (!cells.has(k)) cells.set(k, { codes: [], shift: e.shift });
+      cells.get(k).codes.push(e.code);
+    }
+    return cells;
+  }
+
+  // Листы «вагоны × дни» и «вагоны × месяцы». sheets: [{ name, title, note, cols: [{ a, b, label }], info: [{ label, values }], events, shifts, total, width }]
+  // info — строки над таблицей (день недели, бригада); shifts — красить по сменам; total — добавить столбец «Всего»
+  async function buildGrid({ ExcelJS, wagons, codes, sheets }) {
+    const wb = new ExcelJS.Workbook();
+    const center = { alignment: { horizontal: 'center', vertical: 'middle' }, border: BORDER }, bold = { ...center, font: { bold: true } };
+    for (const s of sheets) {
+      const N = s.cols.length, C0 = 3, cells = gridCells(s.cols, s.events);
+      const headRow = 2 + s.info.length, codeRow0 = headRow + 1, totalRow = codeRow0 + codes.length, row0 = totalRow + 1, lastRow = row0 + wagons.length - 1;
+      const ws = wb.addWorksheet(s.name, {
+        views: [{ state: 'frozen', xSplit: 3, ySplit: totalRow, zoomScale: 85 }],
+        pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: `1:${headRow}` },
+      });
+      const set = (r, c, value, style) => { const cell = ws.getCell(r, c + 1); cell.value = value; Object.assign(cell, style); return cell; };
+      [4.55, 9.78, 11.1].forEach((w, c) => { ws.getColumn(c + 1).width = w; });
+      for (let i = 0; i < N + (s.total ? 1 : 0); i++) ws.getColumn(C0 + i + 1).width = s.width;
+      set(1, 0, s.title, { font: { bold: true, size: 12 } });
+      if (s.shifts) [1, 2].forEach(n => set(1, C0 + 6 + n * 3, `Смена ${n}`, { font: { bold: true }, fill: fill(SHIFT_FILL[n]) }));
+      set(1, C0 + (s.shifts ? 16 : 4), s.note, { font: { italic: true, size: 9 } });
+      s.info.forEach((row, k) => { set(2 + k, 2, row.label, center); row.values.forEach((v, i) => set(2 + k, C0 + i, v, center)); });
+      ['№', 'KTZH №', 'STAKAZ №'].forEach((t, c) => set(headRow, c, t, bold));
+      s.cols.forEach((c, i) => set(headRow, C0 + i, c.label, bold));
+      if (s.total) set(headRow, C0 + N, 'Всего', bold);
+
+      // считаем сами ТО, а не клетки: в месяце у вагона бывает два S2
+      const count = (code, i) => { let n = 0; for (const w of wagons) for (const c of cells.get(`${w.id}|${i}`)?.codes || []) if (c === code) n++; return n; };
+      const sums = new Array(N).fill(0);
+      codes.forEach((code, k) => {
+        const r = codeRow0 + k;
+        let all = 0;
+        set(r, 2, code, center);
+        for (let i = 0; i < N; i++) {
+          const col = colName(C0 + i), rng = `${col}$${row0}:${col}$${lastRow}`, n = count(code, i);
+          set(r, C0 + i, { formula: `SUMPRODUCT(LEN(${rng})-LEN(SUBSTITUTE(${rng},$C$${r},"")))/LEN($C$${r})`, result: n }, center);
+          sums[i] += n; all += n;
+        }
+        if (s.total) set(r, C0 + N, { formula: `SUM(${colName(C0)}${r}:${colName(C0 + N - 1)}${r})`, result: all }, bold);
+      });
+      set(totalRow, 2, 'Всего', bold);
+      for (let i = 0; i < N + (s.total ? 1 : 0); i++) {
+        const col = colName(C0 + i);
+        set(totalRow, C0 + i, { formula: `SUM(${col}${codeRow0}:${col}${totalRow - 1})`, result: i < N ? sums[i] : sums.reduce((a, b) => a + b, 0) }, bold);
+      }
+
+      wagons.forEach((w, n) => {
+        const r = row0 + n;
+        [n + 1, w.ktz || '', w.id].forEach((v, c) => set(r, c, v, center));
+        let all = 0;
+        s.cols.forEach((col, i) => {
+          const c = cells.get(`${w.id}|${i}`), cell = set(r, C0 + i, c ? c.codes.join('/') : null, center);
+          if (c) all += c.codes.length;
+          if (c && s.shifts) cell.fill = fill(SHIFT_FILL[c.shift]);
+          else if (!c && w.accepted >= col.b) cell.fill = fill(GRAY);
+        });
+        if (s.total) set(r, C0 + N, all, bold);
+      });
+    }
+    return wb.xlsx.writeBuffer();
+  }
+
   function chartXml({ loadName, codes, counts, limit, W, lead, year }) {
     const q = `'${loadName.replace(/'/g, "''")}'`, last = 5 + W;
     const ref = (c, r1, r2) => `${q}!$${c}$${r1}${r2 ? `:$${c}$${r2}` : ''}`;
@@ -212,7 +284,7 @@
     zip.file('[Content_Types].xml', ct);
   }
 
-  const api = { buildYear, weeksInYear, week1Monday, leadWeeks, shiftOf };
+  const api = { buildYear, buildGrid, gridCells, weeksInYear, week1Monday, leadWeeks, shiftOf };
   if (typeof module !== 'undefined') module.exports = api;
   else root.PlanExport = api;
 })(this);

@@ -84,9 +84,9 @@ main { display:block; padding:20px 26px 32px; min-width:0; }
 .facts { display:flex; flex-wrap:wrap; gap:4px 22px; font-size:14px; } .facts b { font-weight:700; }
 .track { display:flex; gap:14px; }
 .zone { min-width:0; padding:12px 14px 14px; border-radius:12px; border-top-right-radius:64px 24px; corner-shape:round bevel round round; }
-.zone.wash { min-width:212px; flex:var(--n) 1 0; background:#d9ecfa; } .zone.shop { flex:var(--n) 1 0; background:#e6ebf1; }
+.zone.wash { min-width:236px; flex:var(--n) 1 0; background:#d9ecfa; } .zone.shop { flex:var(--n) 1 0; background:#e6ebf1; }
 .zone h3 { display:flex; align-items:center; gap:7px; margin-bottom:12px; font-size:14px; color:var(--navy); } .zone h3 span { font:400 13px var(--data); color:#44536a; }
-.cars { display:grid; grid-template-columns:repeat(auto-fit,minmax(88px,1fr)); row-gap:14px; }
+.cars { display:grid; grid-template-columns:repeat(auto-fit,minmax(76px,1fr)); row-gap:14px; }
 .place { position:relative; display:grid; align-content:start; justify-items:center; gap:7px; padding:0 3px; border-radius:10px; }
 .place::before { content:""; position:absolute; left:0; right:0; top:0; aspect-ratio:120/66; pointer-events:none; background:linear-gradient(#56657b,#56657b) 0 calc(100% - 1px)/100% 3px no-repeat; }
 .coach { display:block; width:100%; max-width:150px; position:relative; }
@@ -94,6 +94,7 @@ main { display:block; padding:20px 26px 32px; min-width:0; }
 .car { width:100%; display:grid; justify-items:center; border-radius:8px; cursor:grab; user-select:none; transition:transform .18s cubic-bezier(.2,.8,.2,1); }
 .car:hover { transform:translateY(-2px); }
 .car.empty { aspect-ratio:120/66; place-items:center; cursor:default; color:#5a6a80; font-size:12px; } .car.empty:hover { transform:none; }
+.place select { width:100%; min-width:0; padding:4px 2px; font-size:12px; }
 .place.over { background:rgba(44,86,151,.18); } .place.picked { background:rgba(255,182,61,.45); }
 .cap { text-align:center; font-size:12px; line-height:1.35; color:#33425a; }
 .to { display:inline-flex; align-items:center; gap:3px; padding:1px 8px; border-radius:5px; font:700 12px/18px var(--head); color:#101828; background:color-mix(in srgb,var(--to) 32%,#fff); box-shadow:inset 0 -2px 0 var(--to); }
@@ -209,6 +210,14 @@ dialog menu { position:sticky; bottom:0; z-index:5; display:flex; flex-wrap:wrap
 
 /* вход */
 .locked body > *:not(#login) { display:none !important; } html:not(.locked) #login { display:none; }
+/* роли: «Аккаунты» только админу; в режиме просмотра скрыты все кнопки правки */
+#accountsBtn { display:none; } html.role-admin #accountsBtn { display:flex; }
+html.role-view #editToggle, html.role-view #openParams, html.role-view #addOpen, html.role-view #addExcel,
+html.role-view #addUndo, html.role-view #growthCard, html.role-view #trackReset,
+html.role-view #finesAdd, html.role-view #finesAll, html.role-view #finesEmpty, html.role-view #finesClose,
+html.role-view .bar.cta > #finesWagon,
+html.role-view #wagons button[data-del] { display:none !important; }
+html.role-view #finesTariff, html.role-view #wagons input, html.role-view #finesRows input { pointer-events:none; background:#f2f6fa; }
 #login { min-height:100dvh; display:grid; grid-template:1fr auto/minmax(0,1fr); overflow:hidden; background:linear-gradient(150deg,#0b6fb3 0%,#1f5596 45%,var(--navy) 100%); }
 #login .panel-in { align-self:center; justify-self:start; width:min(430px,calc(100vw - 32px)); margin:32px 0 24px clamp(16px,9vw,150px); padding:36px 38px 24px; display:grid; gap:16px; background:#fff; border-radius:16px; border-top-right-radius:190px 72px; corner-shape:round bevel round round; }
 #login .brand { width:170px; } #login h1 { font-size:25px; margin-bottom:4px; }

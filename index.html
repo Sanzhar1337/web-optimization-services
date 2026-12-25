@@ -67,6 +67,7 @@
     <div class="foot">
       <div class="legend" id="typeLegend"></div>
       <button class="nav" id="openParams"><svg class="i"><use href="#i-params"/></svg>Параметры</button>
+      <button class="nav" id="accountsBtn"><svg class="i"><use href="#i-wagons"/></svg>Аккаунты</button>
       <button class="nav" id="logout"><svg class="i"><use href="#i-logout"/></svg><span>Выйти (<span id="who"></span>)</span></button>
     </div>
   </aside>
@@ -89,7 +90,10 @@
       </div></details>
       <details class="menu"><summary aria-label="Выгрузить план"><svg class="i"><use href="#i-down"/></svg><span>Выгрузить</span></summary><div>
         <label>Год плана<select id="exportYearSel"></select></label>
-        <button class="primary" id="export">План на год в Excel</button>
+        <label>Месяц<select id="exportMonthSel"></select></label>
+        <button id="exportMonth">Месяц по дням</button>
+        <button id="exportYearMonths">Год по месяцам</button>
+        <button id="export">Год по неделям</button>
         <hr>
         <button id="exportAll">Полный список ТО (20 лет)</button>
         <hr>
@@ -293,6 +297,27 @@
 <div id="busy" role="status" hidden>Считаю план…</div>
 <div id="toast" role="alert" hidden><span></span><button aria-label="Закрыть"><svg class="i s"><use href="#i-x"/></svg></button></div>
 
+<dialog id="accounts">
+  <form id="accForm">
+    <h2>Аккаунты</h2>
+    <p class="hint">Заводите аккаунты для команды: «просмотр» — только смотреть, «редактирование» — менять план. Пароль здесь не хранится, только его хеш.</p>
+    <div class="grid">
+      <label>Логин<input name="login" autocomplete="off" required></label>
+      <label>Пароль<input name="password" autocomplete="off" required></label>
+      <label>Права<select name="role"><option value="view">Просмотр</option><option value="edit">Редактирование</option></select></label>
+    </div>
+    <p class="bad" id="accMsg" role="alert"></p>
+    <div id="accLine" class="card" hidden style="margin:12px 0">
+      <p class="hint">Аккаунт создан в этом браузере. Чтобы он работал у всех на сайте, добавьте эту строку в файл <code>auth.js</code> (в массив USERS) и запушьте:</p>
+      <pre style="white-space:pre-wrap;word-break:break-all;margin:8px 0"><code></code></pre>
+      <button type="button" id="accCopy" class="small">Копировать строку</button>
+    </div>
+    <h3 style="margin:16px 0 8px">Список аккаунтов</h3>
+    <div class="scroll" id="accList"></div>
+    <menu><button type="button" id="accClose">Закрыть</button><button class="primary">Создать аккаунт</button></menu>
+  </form>
+</dialog>
+
 <dialog id="params">
   <form method="dialog" id="pform">
     <h2>Параметры</h2>
@@ -301,13 +326,15 @@
         <label>Начало плана<input type="date" name="start" required></label>
         <label>Горизонт, лет<input type="number" name="years" min="1" max="30" required></label>
         <label>Размер парка (вагонов всего)<input type="number" name="fleetSize" min="1" required></label>
-        <label>Мест в парке ТО одновременно<input type="number" name="places" min="1" required></label>
-        <label>Генераторных WG в смене, не меньше (0 — не требуется)<input type="number" name="minWG" min="0" step="1" required></label>
+        <label>Мест в цехе<input type="number" name="places" min="1" required></label>
+        <label>Мест на мойке, без ТО<input type="number" name="wash" min="0" step="1" required></label>
+        <label>Генераторных WG в цехе, ровно (0 — не требуется)<input type="number" name="minWG" min="0" step="1" required></label>
         <label>Тип новых вагонов<select name="newWagonType"><option>WG</option><option>WL</option><option>WS</option><option>WSb</option></select></label>
         <label>Дата приёмки новых вагонов<input type="date" name="newWagonDate" required></label>
       </div>
       <details class="help"><summary><svg class="i s"><use href="#i-help"/></svg>Пояснение</summary>
-        <p>WG остаётся в парке, пока его не сменит следующий. Чем больше WG нужно в смене, тем больше мест они занимают: при 2 WG для всех длинных ТО нужно 11 мест, при 3 — 12.</p>
+        <p>На мойке ТО не проводится: вагоны туда ставите вы на вкладке «Состав в парке», на план ТО это не влияет.</p>
+        <p>В цехе в каждой смене ровно столько WG, сколько указано: один остаётся, пока его не сменит следующий. Из-за этого двухсменные ТО (S6, S7, S8) у WG идут по очереди и реже, чем по файлу. Пока WG стоит на R1, R2 или R3, рядом работает второй WG.</p>
         <p>Если размер парка больше, чем вагонов в файле, недостающие добавятся как новые. Если меньше, берутся первые N из файла.</p></details>
     </section>
     <section><h3>Сроки и подача</h3>

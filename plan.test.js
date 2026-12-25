@@ -111,6 +111,8 @@ assert.strictEqual(p.workHoursWeek, 84);
 assert.strictEqual(p.crewHoursWeek, 84);
 assert.deepStrictEqual([0, 1, 2, 3, 4].map(d => p.crewOf(d * D + 9)), [0, 0, 1, 1, 0]); // бригады чередуются через 2 дня
 assert.strictEqual(p.crewOf(21), -1); // 21:00 — нерабочее время
+assert.deepStrictEqual([0, 1, 2, 3, 4, 5].map(d => p.crewDay(d * D + 9)), [1, 2, 1, 2, 1, 2]); // первый и второй день бригады
+assert.strictEqual(p.crewDay(21), 0);
 
 // 15а. Две смены по 12 ч: парк работает круглосуточно, у ночной смены свои бригады
 p = buildPlan({ wagons: [wl('A', mon)], strategy: [S2, S6], start: mon, years: 0.6, needWG: false, work: { ...w22, shifts: 2 } });
@@ -153,6 +155,49 @@ assert.strictEqual(rules(basePlan), 0, 'есть интервалы больше
 assert.ok(basePlan.events.filter(e => e.gap < 15 * D).length / basePlan.events.length < 0.02);
 
 assert.ok(basePlan.heavyDone >= basePlan.heavyNorm, 'длинные ТО не помещаются');
+
+// 17=. exactWG: в цехе ровно один WG в любой день, сроки держатся, цех не пустует; длинные ТО у WG реже, но не пропадают
+{
+  const q = buildPlan({ ...real, exactWG: true });
+  assert.ok(q.events.every(e => e.gap <= q.maxGap), 'сроки');
+  assert.ok(q.maxInDepot <= 10 && q.maxWeek <= 70);
+  assert.strictEqual(q.noWGShifts, 0, 'в цехе нет WG');
+  assert.strictEqual(q.maxWG, 1, 'в цехе больше одного WG');
+  for (let x = 2 * D + 10; x < q.slots; x += D) assert.ok(q.events.filter(e => e.slot <= x && x < e.out).length >= 8, `мало вагонов в день ${x / D}`);
+  // WG перенесли вручную на день раньше: сосед по очереди не занимает этот день длинным ТО
+  const e = q.events.find(e => e.wtype === 'WG' && e.slot > 200 * D && e.code === 'S2' && e.gap >= 16 * D), at = x => new Date(+real.start + x * 36e5);
+  const moved = buildPlan({ ...real, exactWG: true, years: 2, keep: q.events, circle: q.circle, seed: q.seed, fixed: [{ wagon: e.wagon, code: e.code, date: at(e.slot - D), from: at(e.slot) }] });
+  // WG заходят каждый день, поэтому место уступает другой WG: у него может выйти 18 дней, не больше
+  assert.ok(moved.maxWG === 1 && !moved.noWGShifts && moved.over <= 1 && moved.events.every(e => e.gap <= moved.maxGap + D), 'перенос WG');
+  for (const w of real.wagons.filter(w => w.type === 'WG')) assert.ok(q.events.some(e => e.wagon === w.id && q.heavyCodes.includes(e.code)), `${w.id}: нет длинных ТО`);
+}
+
+// 17r. R1–R3 (4, 8, 12 лет, трое суток): за 9 лет каждый вагон проходит R1 и почти все R2, правила держатся, второй WG — только рядом с WG на R
+{
+  const R = [['R1', 1461], ['R2', 2922], ['R3', 4383]].map(([code, intervalDays]) => ({ code, intervalDays, shifts: 3 }));
+  const q = buildPlan({ ...real, strategy: [...real.strategy, ...R], exactWG: true, years: 9 }), isR = e => q.majorCodes.includes(e.code);
+  assert.deepStrictEqual(q.majorCodes, ['R1', 'R2', 'R3']);
+  assert.ok(q.events.every(e => e.gap <= q.maxGap), 'сроки');
+  assert.ok(q.maxInDepot <= 10 && q.maxWeek <= 70 && q.maxWG === 1 && !q.noWGShifts);
+  assert.ok(q.events.filter(e => isR(e) && e.out < q.slots).every(e => e.dur === 2 * D + 11), 'трое суток: с 05:00 до 16:00 третьего дня');
+  for (const w of real.wagons) {
+    const list = q.events.filter(e => e.wagon === w.id && isR(e)), age = (list[0].slot / D + (start - w.accepted) / 864e5) / 365.25;
+    assert.ok(list[0].code === 'R1' && age > 2.9 && age < 5, `${w.id}: R1 через ${age} лет`);
+    assert.ok(list.length < 2 || list[1].code === 'R2', 'после R1 идёт R2');
+  }
+  for (let x = 2 * D + 10; x < q.slots; x += D) {
+    const c = q.events.filter(e => e.slot <= x && x < e.out), wg = c.filter(e => e.wtype === 'WG');
+    assert.ok(c.length >= 8 && wg.length - wg.filter(isR).length === 1 && wg.length <= 2, `день ${x / D}`);
+  }
+}
+
+// 17+. Выгрузка: ТО попадает в свой день или месяц, два ТО за месяц остаются оба и по порядку
+{
+  const { gridCells } = require('./export.js'), d = s => new Date(s + 'Z');
+  const cols = [{ a: d('2027-01-01T00:00'), b: d('2027-02-01T00:00') }, { a: d('2027-02-01T00:00'), b: d('2027-03-01T00:00') }];
+  const c = gridCells(cols, [['2027-01-01T05:00', 'S2'], ['2027-01-31T05:00', 'S2'], ['2027-02-01T00:00', 'S3'], ['2027-03-01T00:00', 'S4']].map(([t, code]) => ({ wagon: 'A', code, start: d(t) })));
+  assert.deepStrictEqual([...c].map(([k, v]) => [k, v.codes.join('/')]), [['A|0', 'S2/S2'], ['A|1', 'S3']]);
+}
 
 // 17-. Порядок ТО — строгая цепочка S2, S3, S2, S3, S2, S4, S2, S3, S2, S3, S2, S6…, и заходов каждый день поровну
 {

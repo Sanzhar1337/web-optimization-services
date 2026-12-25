@@ -2,7 +2,7 @@ const $ = s => document.querySelector(s);
 const KEY = 'wagon-to-plan-v2';
 const WAGON_TYPES = { WG: 'генераторный', WL: 'плацкарт', WS: 'купе', WSb: 'штабной служебный' };
 // цвет закреплён за видом ТО; набор проверен на различимость, в том числе при дальтонизме
-const TO_COLORS = { S2: '#257de0', S3: '#f47230', S4: '#00b894', S6: '#f2a600', S7: '#ee7fac', S8: '#008a17', S5: '#6a4ce2' };
+const TO_COLORS = { S2: '#257de0', S3: '#f47230', S4: '#00b894', S6: '#f2a600', S7: '#ee7fac', S8: '#008a17', S5: '#6a4ce2', R1: '#b3261e', R2: '#7b4a2d', R3: '#3b4a5e' };
 const MONTHS = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
 const MONTH_NAMES = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
 const DAY = 864e5;
@@ -47,6 +47,12 @@ const S78_DEFAULTS = [
   { code: 'S7', name: 'ТР-1', intervalDays: 360, shifts: 2, ramp: 0 },
   { code: 'S8', name: 'ТР-2', intervalDays: 720, shifts: 2, ramp: 0 },
 ];
+// R1–R3: раз в 4, 8 и 12 лет, трое суток — три дневные смены подряд
+const R_DEFAULTS = [
+  { code: 'R1', name: 'раз в 4 года', intervalDays: 1461, shifts: 3, ramp: 0 },
+  { code: 'R2', name: 'раз в 8 лет', intervalDays: 2922, shifts: 3, ramp: 0 },
+  { code: 'R3', name: 'раз в 12 лет', intervalDays: 4383, shifts: 3, ramp: 0 },
+];
 
 // 1–3 января 2027 по ISO относятся к 53-й неделе 2026: в годовом виде и в выгрузке это «неделя 0»
 const PLAN_START = '2027-01-01';
@@ -55,8 +61,9 @@ const DEFAULT_PARAMS = {
   start: PLAN_START, // план с 2027 года, в 2026 ТО нет
   years: 20,
   fleetSize: 142,
-  places: 10,
-  minWG: 1, // генераторных WG в каждой смене, не меньше
+  places: 10, // мест в цехе
+  wash: 2, // мест на мойке: ТО на ней нет, вагоны ставят вручную
+  minWG: 1, // генераторных WG в цехе в каждой смене, ровно
   tolDays: 2, // между ТО 15–17 дней: 15 — период S2, +2 — допуск
   pullDays: 3, // раньше 15 дней — только чтобы погасить «волну» вагонов с одним сроком
   weekLimit: 70, // 7 заходов по 10 вагонов, из шаблона «ТО план»
@@ -73,6 +80,7 @@ const DEFAULT_PARAMS = {
     { code: 'S5', name: 'периодичность не указана в файле', intervalDays: 0, shifts: 2, ramp: 0 },
     { code: 'S6', name: 'ТО-3', intervalDays: 180, shifts: 2, ramp: 0 },
     ...S78_DEFAULTS,
+    ...R_DEFAULTS,
   ],
 };
 
@@ -102,6 +110,10 @@ function migrate(s) {
         for (const d of S78_DEFAULTS) if (!s.params.strategy.some(x => x.code === d.code)) s.params.strategy.push(structuredClone(d));
         s.addedS78 = true;
       }
+      if (!s.addedR) {
+        for (const d of R_DEFAULTS) if (!s.params.strategy.some(x => x.code === d.code)) s.params.strategy.push(structuredClone(d));
+        s.addedR = true;
+      }
       // длительность раньше была в часах: 24 ч — работа одной смены; у стандартных видов берём уточнённые смены
       for (const x of s.params.strategy) if (x.shifts === undefined) {
         const d = DEFAULT_PARAMS.strategy.find(q => q.code === x.code);
@@ -129,6 +141,8 @@ function migrate(s) {
       }
       // «нужен WG: да/нет» превратилось в число
       if (s.params.minWG === undefined) { s.params.minWG = s.params.needWG === false ? 0 : 1; delete s.params.needWG; }
+      // мойка раньше отрезалась от мест цеха, теперь это отдельные места
+      if (s.params.wash === undefined) s.params.wash = DEFAULT_PARAMS.wash;
       // условные даты приёмки из прежних демо-данных один раз меняем на настоящие (введённые вручную не трогаем)
       if (!s.realDates) {
         const fresh = new Map((window.WAGONS_DATA || []).map(w => [w.id, w]));
@@ -147,7 +161,7 @@ function loadStore() {
     const s = JSON.parse(localStorage.getItem(KEY));
     if (s && s.params) return migrate(s);
   } catch {}
-  return { params: structuredClone(DEFAULT_PARAMS), wagons: [], fixed: [], savedAt: null, addedS78: true, start2027: true, realDates: true, hours0719: true, startJan1: true, chain: true };
+  return { params: structuredClone(DEFAULT_PARAMS), wagons: [], fixed: [], savedAt: null, addedS78: true, addedR: true, start2027: true, realDates: true, hours0719: true, startJan1: true, chain: true };
 }
 // Прошедшие ТО храним коротко: за годы их десятки тысяч, а память браузера ограничена. { вагон: [вид, час, вид, час, …] }
 function pack(s) {
@@ -168,7 +182,10 @@ function persist() {
     return false;
   }
 }
+const canEdit = () => !window.Auth || Auth.role() !== 'view'; // блокируем только роль «просмотр», не экран входа
+let viewNoticed = false;
 function save() {
+  if (!canEdit()) { if (!viewNoticed) { viewNoticed = true; notify('Режим просмотра: изменения не сохраняются.'); } return; }
   const was = store.savedAt;
   store.savedAt = new Date().toISOString();
   if (!persist()) store.savedAt = was;
@@ -235,7 +252,8 @@ const since = w => w.service || w.accepted;
 
 // Место каждого вагона в круге запоминаем: пересчёт, новый вагон или прошедший день не перетасовывают остальных.
 // Поменялись параметры цеха — круг составляется заново; поменялись даты вагона — новое место ищем только ему.
-const circleKey = p => JSON.stringify(['start', 'strategy', 'places', 'minWG', 'tolDays', 'pullDays', 'weekLimit', 'batchesPerWeek', 'exchangeHours', 'work'].map(k => p[k]));
+// 'wgLine' — метка правила: с ним WG идут своей очередью, прежний круг уже не подходит
+const circleKey = p => JSON.stringify(['wgLine', 'start', 'strategy', 'places', 'minWG', 'tolDays', 'pullDays', 'weekLimit', 'batchesPerWeek', 'exchangeHours', 'work'].map(k => p[k]));
 const wagonKey = w => JSON.stringify([w.type, since(w), w.last || {}]);
 function savedCircle(p, wagons) {
   const c = store.circle;
@@ -262,6 +280,7 @@ function planArgs(p, { work = p.work, size = p.fleetSize, fixed = store.fixed, f
     start: utc(p.start),
     years,
     places: +p.places,
+    exactWG: true,
     needWG: +(p.minWG ?? 1) > 0,
     minWG: +(p.minWG ?? 1),
     pullDays: +(p.pullDays ?? 3),
@@ -348,6 +367,11 @@ function render() {
   $('#pageTitle').textContent = TITLES[tab];
   const y0 = plan.start.getUTCFullYear(), y1 = sd(plan.slots - 1).getUTCFullYear();
   if ($('#exportYearSel').length !== y1 - y0 + 1 || +$('#exportYearSel').options[0].value !== y0) $('#exportYearSel').innerHTML = Array.from({ length: y1 - y0 + 1 }, (_, i) => `<option>${y0 + i}</option>`).join('');
+  if (!$('#exportMonthSel').length) {
+    const now = sd(nowSlot());
+    $('#exportMonthSel').innerHTML = MONTH_NAMES.map((n, i) => `<option value="${i}">${n}</option>`).join('');
+    $('#exportMonthSel').value = now.getUTCMonth(); $('#exportYearSel').value = now.getUTCFullYear();
+  }
   document.querySelectorAll('[data-panel]').forEach(s => s.hidden = s.dataset.panel !== tab);
   renderShortage();
   $('#typeLegend').innerHTML = Object.entries(WAGON_TYPES).map(([t, n]) => `<span><i style="background:${typeColor(t)}"></i>${t} — ${n}</span>`).join('');
@@ -372,13 +396,17 @@ function renderStats() {
   const gaps = E.map(e => e.gap / day).sort((a, b) => a - b), maxGap = gaps[gaps.length - 1] || 0, rule = plan.maxGap / day;
   const count = (list, key) => list.reduce((m, x) => m.set(key(x), (m.get(key(x)) || 0) + 1), new Map());
   const share = heavyShare(plan), years = plan.slots / day / 365.25, off = f.filter(w => isOff(w, today)).length;
+  // как часто WG проходит длинное ТО: дней на них не хватает, поэтому реже периода из файла
+  const lastLong = new Map(), longGaps = [];
+  for (const e of E) if (e.wtype === 'WG' && plan.heavyCodes.includes(e.code)) { if (lastLong.has(e.wagon)) longGaps.push((e.slot - lastLong.get(e.wagon)) / day); lastLong.set(e.wagon, e.slot); }
+  const wgLong = +p.minWG ? Math.round(longGaps.sort((a, b) => a - b)[longGaps.length >> 1] || 0) : 0;
   // 1. правила: что должно быть и что вышло
   const rules = [
     ['Промежуток между ТО', `до ${maxGap.toLocaleString('ru-RU', { maximumFractionDigits: 1 })} дн.`, `не больше ${rule} дн.`, maxGap <= rule],
-    ['Вагонов в парке одновременно', `до ${plan.maxInDepot}`, `не больше ${p.places}`, plan.maxInDepot <= p.places],
+    ['Вагонов в цехе одновременно', `до ${plan.maxInDepot}`, `не больше ${p.places}`, plan.maxInDepot <= p.places],
     ...(p.weekLimit ? [['ТО в неделю', `до ${plan.maxWeek}`, `не больше ${p.weekLimit}`, plan.maxWeek <= p.weekLimit]] : []),
-    ...(+p.minWG ? [['Генераторных WG в каждой смене', plan.hasWG ? (plan.noWGShifts ? `не хватает в ${num(plan.noWGShifts)} сменах` : `не меньше ${p.minWG}`) : 'в парке нет WG', `минимум ${p.minWG}`, plan.hasWG && !plan.noWGShifts]] : []),
-    ...(plan.heavyCodes.length ? [[`Длинные ТО (${plan.heavyCodes.join(', ')})`, share >= 0.9 ? 'помещаются' : `помещается ${Math.round(share * 100)}%`, 'помещаются все', share >= 0.9]] : []),
+    ...(+p.minWG ? [['Генераторных WG в цехе, каждая смена', !plan.hasWG ? 'в парке нет WG' : plan.noWGShifts ? `не хватает в ${num(plan.noWGShifts)} сменах` : tooManyWG(plan) ? `бывает ${plan.maxWG}` : `ровно ${p.minWG}`, `ровно ${p.minWG}${plan.majorCodes.length ? `, не считая WG на ${plan.majorCodes.join(', ')}` : ''}`, plan.hasWG && !plan.noWGShifts && !tooManyWG(plan)]] : []),
+    ...(plan.heavyCodes.length ? [[`Длинные ТО (${plan.heavyCodes.join(', ')})`, (share >= 0.9 ? 'помещаются' : `помещается ${Math.round(share * 100)}%`) + (wgLong ? `; у WG раз в ${wgLong} дн.` : ''), +p.minWG ? 'помещаются все, у WG — по очереди' : 'помещаются все', share >= 0.9]] : []),
   ];
   // 2. виды ТО
   const byCode = count(E, e => e.code), most = Math.max(1, ...byCode.values());
@@ -432,37 +460,89 @@ function inDepot(x) {
   return list;
 }
 
-// Расстановка вагонов по местам: store.track[день] = [номер вагона | null, …]. Нет своей расстановки — WG первым, дальше по порядку;
+const washPlaces = () => +store.params.wash || 0;
+const tooManyWG = p => +store.params.minWG > 0 && p.maxWG > +store.params.minWG;
+// Мойка: store.wash[день] = [номер вагона | null, …]. ТО на ней нет, вагоны ставят вручную, план про неё не знает.
+// Пока у вагона идёт ТО, он в цехе, даже если на этот день записан на мойку
+function onWash(x) {
+  const busy = new Set(inDepot(x).filter(c => !c.done).map(c => c.id)), all = new Map(fleet().map(w => [w.id, w])), list = store.wash?.[iso(sd(x))] || [];
+  return Array.from({ length: washPlaces() }, (_, i) => busy.has(list[i]) ? null : all.get(list[i]) || null);
+}
+// В цехе: вагоны на ТО и те, кого вручную перевели с мойки (store.guests[день] = [номер, …]) — они стоят без ТО, пока есть место
+function inShop(x) {
+  const depot = inDepot(x), wash = new Set(onWash(x).filter(Boolean).map(w => w.id)), cars = depot.filter(c => !wash.has(c.id));
+  const known = new Set([...wash, ...depot.map(c => c.id)]), all = new Map(fleet().map(w => [w.id, w]));
+  for (const id of store.guests?.[iso(sd(x))] || []) if (all.has(id) && !known.has(id) && cars.length < +store.params.places) cars.push({ id, type: all.get(id).type, guest: true, done: true });
+  return cars;
+}
+function dropGuest(day, id) {
+  const list = (store.guests?.[day] || []).filter(v => v !== id);
+  if (list.length) store.guests[day] = list; else if (store.guests) delete store.guests[day];
+}
+function putInShop(id, place) {
+  const x = depotSlot, day = iso(sd(x)), w = fleet().find(w => w.id === id), places = +store.params.places, spots = trackOrder(inShop(x), x, places).map(c => c && c.id);
+  const to = spots[place] ? spots.indexOf(null) : place; // место занято — ставим на первое свободное
+  const no = w.type === 'WG' && +store.params.minWG ? `Генераторный вагон ${id} нельзя перевести с мойки в цех: в цехе должен быть ровно ${store.params.minWG} WG по плану.`
+    : to < 0 ? `В цехе заняты все ${places} мест. Вагон ${id} остаётся на мойке.` : '';
+  if (no) { notify(no); return renderDepot(); }
+  store.wash[day] = store.wash[day].map(v => v === id ? null : v);
+  if (!store.wash[day].some(Boolean)) delete store.wash[day];
+  if (!inDepot(x).some(c => c.id === id)) ((store.guests ||= {})[day] ||= []).push(id);
+  spots[to] = id;
+  (store.track ||= {})[day] = spots;
+  save();
+  renderDepot();
+}
+function putOnWash(i, id) {
+  const x = depotSlot, cars = inShop(x), c = cars.find(c => c.id === id);
+  const no = !c ? '' : !c.done ? `У вагона ${id} идёт ТО до ${fmtT(sd(c.e.slot + c.e.dur))}. На мойке ТО не проводится.`
+    : c.type === 'WG' && +store.params.minWG && cars.length > 1 && cars.filter(q => q.type === 'WG' && !plan.majorCodes.includes(q.e?.code)).length <= +store.params.minWG ? `Вагон ${id} нельзя убрать из цеха: там останется меньше ${store.params.minWG} WG.` : '';
+  if (no) { notify(no); return renderDepot(); }
+  const day = iso(sd(x)), list = Array.from({ length: washPlaces() }, (_, k) => store.wash?.[day]?.[k] || null).map(v => v === id ? null : v);
+  list[i] = id || null;
+  if (id) dropGuest(day, id);
+  if (list.some(Boolean)) (store.wash ||= {})[day] = list; else if (store.wash) delete store.wash[day];
+  save();
+  renderDepot();
+}
+// Расстановка вагонов в цехе: store.track[день] = [номер вагона | null, …]. Нет своей расстановки — WG первым, дальше по порядку;
 // двухсменный вагон на второй день остаётся там, куда его поставили накануне
 function trackOrder(cars, x, places) {
   const spots = new Array(Math.max(places, cars.length)).fill(null), rest = new Map(cars.map(c => [c.id, c]));
   const put = (id, i) => { if (rest.has(id) && i < spots.length && !spots[i]) { spots[i] = rest.get(id); rest.delete(id); } };
   const today = store.track?.[iso(sd(x))], before = store.track?.[iso(addDays(sd(x), -1))];
-  if (today) today.forEach(put); else if (before) before.forEach((id, i) => { if (rest.get(id)?.e.slot < x - x % plan.perDay) put(id, i); });
+  if (today) today.forEach(put); else if (before) before.forEach((id, i) => { if (rest.get(id)?.e?.slot < x - x % plan.perDay) put(id, i); });
   for (const c of rest.values()) spots[spots.indexOf(null)] = c;
   return spots;
 }
 function swapPlaces(a, b) {
-  const list = trackOrder(inDepot(depotSlot), depotSlot, +store.params.places).map(c => c && c.id);
+  const list = trackOrder(inShop(depotSlot), depotSlot, +store.params.places).map(c => c && c.id);
   [list[a], list[b]] = [list[b], list[a]];
   (store.track ||= {})[iso(sd(depotSlot))] = list;
   save();
   renderDepot();
 }
+// Перетащили или нажали: место в цехе — номер, место на мойке — data-wash
+function moveCar(from, to) {
+  if (to.dataset.wash !== undefined) return putOnWash(+to.dataset.wash, from.dataset.id);
+  if (from.dataset.wash !== undefined) return putInShop(from.dataset.id, +to.dataset.place);
+  swapPlaces(+from.dataset.place, +to.dataset.place);
+}
 // Нажатие (палец, мышь, Enter): первое выбирает вагон, второе меняет его местами с другим
 let picked = null;
 const TRACK_HINT = () => phone.matches ? 'Нажмите на вагон, потом на другое место: они поменяются.' : 'Перетащите вагон на другое место: два вагона поменяются, порядок сохранится на этот день.';
 function pickPlace(el) {
-  const i = +el.dataset.place;
-  if (picked !== null && picked !== i) return swapPlaces(picked, i);
-  if (picked === null && !el.dataset.id) return;
-  picked = picked === i ? null : i;
-  el.classList.toggle('picked', picked === i);
+  if (!canEdit()) return;
+  if (picked && picked !== el) return moveCar(picked, el);
+  if (!picked && !el.dataset.id) return;
+  picked = picked ? null : el;
+  el.classList.toggle('picked', picked === el);
   $('#trackHint').textContent = picked === null ? TRACK_HINT() : `Выбран ${el.dataset.id}. Нажмите на место, куда его поставить.`;
 }
 function trackPointer(ev) {
+  if (ev.target.closest('select')) return;
   const from = ev.target.closest('.place');
-  if (ev.button || ev.pointerType === 'touch' || !from || !from.dataset.id) return; // палец листает страницу, для него есть нажатие
+  if (!canEdit() || ev.button || ev.pointerType === 'touch' || !from || !from.dataset.id) return; // палец листает страницу, для него есть нажатие
   ev.preventDefault();
   const ghost = $('#dragGhost'), name = from.dataset.id;
   let over = null;
@@ -474,21 +554,27 @@ function trackPointer(ev) {
     ghost.hidden = false;
     ghost.classList.remove('no');
     ghost.style.left = `${p.clientX + 14}px`; ghost.style.top = `${p.clientY + 14}px`;
-    ghost.textContent = over ? `${name} → место ${+over.dataset.place + 1}${+over.dataset.place < WASH_PLACES ? ', мойка' : ', цех'}` : name;
+    ghost.textContent = over ? `${name} → ${over.dataset.wash !== undefined ? `мойка, место ${+over.dataset.wash + 1}` : `цех, место ${+over.dataset.place + 1}`}` : name;
   };
   const done = p => {
     for (const [t, f] of [['pointermove', move], ['pointerup', done], ['pointercancel', done]]) document.removeEventListener(t, f);
     ghost.hidden = true;
     over?.classList.remove('over');
     if (p.type === 'pointercancel' || !over) return;
-    swapPlaces(+from.dataset.place, +over.dataset.place);
+    moveCar(from, over);
   };
   for (const [t, f] of [['pointermove', move], ['pointerup', done], ['pointercancel', done]]) document.addEventListener(t, f);
 }
 
-const WASH_PLACES = 2; // мест на мойке, первые слева
+// «Смену ведёт бригада 2, день 1 из 2»; вне смены — кто выйдет следующим
+function crewText(x) {
+  const who = y => `<b>бригада ${plan.crewOf(y) + 1}</b>${plan.crewDay(y) ? `, <b>день ${plan.crewDay(y)}</b> из ${normWork(store.params.work).onDays}` : ''}`;
+  if (plan.crewOf(x) >= 0) return `Смену ведёт ${who(x)}`;
+  const next = plan.begin(x);
+  return `Нерабочее время${next < plan.slots ? `, с ${fmtT(sd(next)).slice(11)} выходит ${who(next)}` : ''}`;
+}
 function renderDepot() {
-  const x = depotSlot, d = sd(x), places = +store.params.places;
+  const x = depotSlot, d = sd(x), places = +store.params.places, need = +store.params.minWG;
   $('#depotDate').value = iso(d);
   $('#depotDate').min = iso(plan.start);
   $('#depotDate').max = iso(sd(plan.slots - 1));
@@ -497,21 +583,23 @@ function renderDepot() {
     return `<option value="${i}" ${i === x % plan.perDay ? 'selected' : ''}>${pad(h)}:00–${pad(h + plan.slotHours)}:00</option>`;
   }).join('');
 
-  const cars = inDepot(x);
-  const wgHere = cars.filter(c => c.type === 'WG').length;
-  const crew = plan.crewOf(x);
-  $('#depotInfo').innerHTML = `<span><b>${cars.length} из ${places}</b> мест занято</span><span class="${wgHere < +store.params.minWG && cars.length ? 'bad' : ''}"><b>WG: ${wgHere}</b>, нужно не меньше ${store.params.minWG}</span><span>${crew < 0 ? 'Нерабочее время' : `Смену ведёт <b>бригада ${crew + 1}</b>`}</span>`;
+  const cars = inShop(x), wash = onWash(x), washed = wash.filter(Boolean).length, onR = c => c.type === 'WG' && plan.majorCodes.includes(c.e?.code), wgHere = cars.filter(c => c.type === 'WG' && !onR(c)).length, wgR = cars.find(onR);
+  $('#depotInfo').innerHTML = `<span>Цех: <b>${cars.length} из ${places}</b></span>${wash.length ? `<span>Мойка: <b>${washed} из ${wash.length}</b></span>` : ''}${need ? `<span class="${cars.length && wgHere !== need ? 'bad' : ''}"><b>WG в цехе: ${wgHere}</b>, нужно ровно ${need}${wgR ? ` (ещё ${esc(wgR.id)} на ${esc(wgR.e.code)})` : ''}</span>` : ''}<span>${crewText(x)}</span>`;
   const slots = trackOrder(cars, x, places).map((c, i) => {
-    if (!c) return `<div class="place" data-place="${i}" tabindex="0" role="button" aria-label="Место ${i + 1}, свободно"><div class="car empty">свободно</div></div>`;
-    return `<div class="place" data-place="${i}" data-id="${esc(c.id)}" tabindex="0" role="button" aria-label="Место ${i + 1}: ${esc(c.id)}, ${esc(c.e.code)}"><div class="car">${coachSvg(c.type, c.id)}</div>
+    if (c?.guest) return `<div class="place" data-place="${i}" data-id="${esc(c.id)}" tabindex="0" role="button" aria-label="Цех, место ${i + 1}: ${esc(c.id)}, без ТО"><div class="car">${coachSvg(c.type, c.id)}</div><div class="cap">с мойки,<br>без ТО</div></div>`;
+    if (!c) return `<div class="place" data-place="${i}" tabindex="0" role="button" aria-label="Цех, место ${i + 1}, свободно"><div class="car empty">свободно</div></div>`;
+    return `<div class="place" data-place="${i}" data-id="${esc(c.id)}" tabindex="0" role="button" aria-label="Цех, место ${i + 1}: ${esc(c.id)}, ${esc(c.e.code)}"><div class="car">${coachSvg(c.type, c.id)}</div>
       <div class="cap"><span class="to" style="--to:${toColor(c.e.code)}">${esc(c.e.code)}${c.done ? ic('ok') : ''}</span><br>${c.done ? 'ждёт уборки<br>' : ''}до ${fmtT(sd(c.until)).replace(/\.\d{4} /, ', ')}</div></div>`;
   });
+  // на мойку можно поставить любой вагон, у которого сейчас не идёт ТО
+  const atWork = new Set(cars.filter(c => !c.done).map(c => c.id)), free = fleet().filter(w => !atWork.has(w.id));
+  const washSlots = wash.map((w, i) => `<div class="place" data-wash="${i}" ${w ? `data-id="${esc(w.id)}"` : ''} tabindex="0" role="button" aria-label="Мойка, место ${i + 1}: ${w ? esc(w.id) : 'свободно'}">${w ? `<div class="car">${coachSvg(w.type, w.id)}</div>` : '<div class="car empty">свободно</div>'}
+      ${canEdit() ? `<select data-washpick="${i}" aria-label="Вагон на мойке, место ${i + 1}"><option value="">${w ? 'Убрать' : 'Поставить…'}</option>${free.map(q => `<option ${q.id === w?.id ? 'selected' : ''}>${esc(q.id)}</option>`).join('')}</select>` : ''}</div>`);
   picked = null;
   $('#trackHint').textContent = TRACK_HINT();
-  $('#trackReset').hidden = !store.track?.[iso(d)];
-  // слева мойка — первые два вагона, дальше цех
+  $('#trackReset').hidden = !store.track?.[iso(d)] && !store.guests?.[iso(d)];
   const zone = (cls, name, list) => list.length ? `<div class="zone ${cls}" style="--n:${list.length}"><h3>${ic(cls)}${name} <span>${list.length} ${list.length < 5 ? 'места' : 'мест'}</span></h3><div class="cars">${list.join('')}</div></div>` : '';
-  $('#track').innerHTML = zone('wash', 'Мойка', slots.slice(0, WASH_PLACES)) + zone('shop', 'Цех', slots.slice(WASH_PLACES));
+  $('#track').innerHTML = zone('wash', 'Мойка', washSlots) + zone('shop', 'Цех', slots);
 
   // ближайшие заходы, по подачам
   const groups = [];
@@ -734,6 +822,7 @@ function renderWagons() {
   if (focus) $(`[data-cell="${CSS.escape(focus)}"]`)?.focus();
 }
 function editWagon(input) {
+  if (!canEdit()) return renderWagons();
   const [i, key] = input.dataset.cell.split('|'), w = store.wagons[+i], v = input.value;
   if (key === 'accepted' && !v) return renderWagons(); // без даты приёмки план не посчитать
   if (key === 'ktz') { w.ktz = v.trim(); return save(); }
@@ -781,7 +870,7 @@ async function remedy(list, go = () => true) {
   }
   return null;
 }
-const remedyText = r => r ? `Чтобы всё помещалось, нужно мест: <b>${r.places}</b>${r.weekLimit ? ` и лимит <b>${r.weekLimit}</b> ТО в неделю` : ''}.` : 'Даже десяти дополнительных мест не хватит: разбейте вагоны на меньшее число.';
+const remedyText = r => r ? `Чтобы всё помещалось, нужно мест в цехе: <b>${r.places}</b>${r.weekLimit ? ` и лимит <b>${r.weekLimit}</b> ТО в неделю` : ''}.` : 'Даже десяти дополнительных мест не хватит: разбейте вагоны на меньшее число.';
 const LEVELS = [['good', 'ok', 'Можно добавить, последствий нет'], ['warn', 'warn', 'Поместятся, но длинные ТО начнут выпадать'], ['bad', 'x', 'Нельзя: цех не уложится в 17 дней']];
 // Сколько вагонов ещё поместится: ok — без последствий, rule — пока держатся 17 дней
 const growth = { key: '', ok: null, rule: null, help: null };
@@ -810,7 +899,7 @@ function drawGrowth() {
     : `<b>${ok ? `Без последствий можно добавить ещё ${ok}.` : 'Цех заполнен: без последствий добавить нельзя ни одного.'}</b> Если ${ok ? 'больше' : 'добавить'}, длинные ТО (${plan.heavyCodes.join(', ')}) начнут выпадать: чем больше вагонов, тем меньше их поместится, вплоть до нуля.`}${now < 2 ? ` После +${rule} цех не уложится и в ${plan.maxGap / plan.perDay} дней.` : ''}</p>
     ${now < 2 ? `<div class="gauge" role="img" aria-label="Без последствий до ${n + ok} вагонов, с выпадением длинных ТО до ${n + rule}">${part('g0', ok, `до ${n + ok}`)}${part('g1', rule - ok, `до ${n + rule}`)}${part('g2', Math.max(4, rule * 0.25), 'дальше нельзя')}</div>
     <div class="legend"><span><i class="g0"></i>всё помещается</span><span><i class="g1"></i>S2–S4 в срок, длинные ТО не все</span><span><i class="g2"></i>больше ${plan.maxGap / plan.perDay} дней между ТО</span></div>` : ''}
-    <p class="hint">Расчёт на 3 года при нынешних параметрах: мест ${store.params.places}, лимит ${store.params.weekLimit || 'не задан'} в неделю. Сейчас вагонов: ${n}. Проба: плацкартные WL, приёмка по одному в день. Для своих дат и типов нажмите «Проверить и добавить».</p>`;
+    <p class="hint">Расчёт на 3 года при нынешних параметрах: мест в цехе ${store.params.places}, лимит ${store.params.weekLimit || 'не задан'} в неделю. Сейчас вагонов: ${n}. Проба: плацкартные WL, приёмка по одному в день. Для своих дат и типов нажмите «Проверить и добавить».</p>`;
 }
 function renderGrowth() { findGrowth(); drawGrowth(); }
 
@@ -922,6 +1011,7 @@ function renderActivity() {
 let offIdx = null, offDraft = [];
 const offRow = p => `<tr><td data-l="Не в работе с"><input type="date" name="from" value="${p.from || ''}" required></td><td data-l="Вернулся (пусто — ещё нет)"><input type="date" name="to" value="${p.to || ''}"></td><td class="wide" data-l="Причина"><input name="why" value="${esc(p.why || '')}" placeholder="например, ремонт тележки"></td><td><button type="button" class="small icon" data-rm aria-label="Удалить период">${ic('x')}</button></td></tr>`;
 function openOff(i) {
+  if (!canEdit()) return;
   offIdx = i;
   const w = store.wagons[i], today = iso(nowUTC());
   $('#offTitle').textContent = `${w.id}: периоды вне эксплуатации`;
@@ -1033,7 +1123,7 @@ function finesExcel(m) {
 // ---------- сравнение режимов работы ----------
 const CMP_METRICS = [
   { key: 'viol', title: 'ТО с интервалом больше допустимого', better: 'меньше — лучше', fmt: v => `${v.toFixed(1)}%` },
-  { key: 'heavy', title: 'Длинные ТО (S6–S8) от нормы', better: 'больше — лучше', fmt: v => `${Math.round(v)}%` },
+  { key: 'heavy', title: 'Длинные ТО (S6–S8, R) от нормы', better: 'больше — лучше', fmt: v => `${Math.round(v)}%` },
   { key: 'avgGap', title: 'Средний интервал между ТО', better: 'меньше — лучше', fmt: v => `${v.toFixed(1)} дн` },
   { key: 'maxGap', title: 'Самый долгий интервал', better: 'меньше — лучше', fmt: v => `${v.toFixed(1)} дн` },
   { key: 'perWeek', title: 'ТО в неделю', better: 'больше — лучше', fmt: v => v.toFixed(1) },
@@ -1125,6 +1215,7 @@ const evKey = e => `${e.wagon}|${e.slot}`;
 const selected = () => plan.events.filter(e => edit.sel.has(evKey(e)));
 
 function startEdit(e) {
+  if (!canEdit()) return;
   if (freezePast()) plan = calcPlan();
   edit = { fixed: structuredClone(store.fixed), frozen: structuredClone(store.frozen || null), saved: plan, savedKeys: new Map(plan.events.map(e => [evKey(e), e.gap])), sel: new Set(e ? [evKey(e)] : []), undo: [] };
   render();
@@ -1237,9 +1328,10 @@ function renderEditBar() {
   const im = editImpact(), max = plan.maxGap / plan.perDay, warn = [];
   if (im) {
     if (im.late.length) warn.push(`${im.blocked ? `Сохранить нельзя: между ТО не больше ${max} дней` : `Интервал больше ${max} дней`}. ${im.late.slice(0, 5).map(e => `${e.wagon} — ${(e.gap / plan.perDay).toFixed(1)}${e.fixed ? ` (не позже ${fmt(sd(e.slot - e.gap + plan.maxGap))})` : ''}`).join(', ')}${im.late.length > 5 ? ` и ещё ${im.late.length - 5}` : ''}`);
-    if (plan.maxInDepot > store.params.places && plan.maxInDepot > edit.saved.maxInDepot) warn.push(`В парке одновременно ${plan.maxInDepot} вагонов при ${store.params.places} местах`);
+    if (plan.maxInDepot > store.params.places && plan.maxInDepot > edit.saved.maxInDepot) warn.push(`В цехе одновременно ${plan.maxInDepot} вагонов при ${store.params.places} местах`);
+    if (tooManyWG(plan) && plan.maxWG > edit.saved.maxWG) warn.push(`В цехе одновременно ${plan.maxWG} WG, а нужно ровно ${store.params.minWG}`);
     if (store.params.weekLimit && plan.maxWeek > store.params.weekLimit && plan.maxWeek > edit.saved.maxWeek) warn.push(`За неделю ${plan.maxWeek} ТО при лимите ${store.params.weekLimit}`);
-    if (plan.noWGShifts > edit.saved.noWGShifts) warn.push(`Есть смены, где WG меньше ${store.params.minWG}`);
+    if (plan.noWGShifts > edit.saved.noWGShifts) warn.push(`Есть смены, где WG в цехе меньше ${store.params.minWG}`);
   }
   // одно ТО — кнопки с допустимыми днями; несколько — насколько можно сдвинуть всех вместе
   let where = phone.matches ? 'Нажмите на ТО в графике, чтобы выбрать его.' : 'Выделите ТО кликом или рамкой.';
@@ -1488,6 +1580,57 @@ const loadScript = src => new Promise((ok, fail) => {
   document.head.appendChild(s);
 });
 
+function download(data, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([data], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+const exportCodes = () => [...new Set(['S2', 'S3', 'S4', 'S6', 'S7', 'S8', ...plan.types.map(t => t.code)])].sort((a, b) => (b[0] > a[0]) - (b[0] < a[0]) || a.localeCompare(b, 'en', { numeric: true })); // S2…S8, затем R1…R3
+const exportWagons = () => fleet().map(w => ({ id: w.id, ktz: w.ktz, accepted: utc(since(w)) }));
+
+// Лист «вагоны × дни месяца»: в день начала — вид ТО, в следующие дни длинного ТО — стрелка
+function monthSheet(y, m) {
+  const cols = Array.from({ length: new Date(Date.UTC(y, m + 1, 0)).getUTCDate() }, (_, i) => { const a = new Date(Date.UTC(y, m, i + 1)); return { a, b: addDays(a, 1), label: i + 1 }; });
+  const shiftAt = c => { const x = Planner.slotOf(c.a, plan.start), b = x < 0 || x >= plan.slots ? plan.slots : plan.begin(x); return store.params.work && b < x + plan.perDay && b < plan.slots ? b : null; };
+  const events = [];
+  for (const e of plan.events) {
+    events.push({ wagon: e.wagon, code: e.code, start: sd(e.slot), shift: shiftNo(e) });
+    for (let x = e.slot + plan.perDay; x < e.slot + e.dur; x += plan.perDay) events.push({ wagon: e.wagon, code: '→', start: sd(x), shift: shiftNo({ begin: plan.begin(x) }) });
+  }
+  return {
+    name: `${MONTH_NAMES[m]} ${y}`, title: `План ТО по дням, ${MONTH_NAMES[m].toLowerCase()} ${y}`, note: '→ ТО продолжается; серый — вагон ещё не поступил',
+    cols, events: events.filter(e => e.start >= cols[0].a && e.start < cols[cols.length - 1].b), shifts: true, width: 4.4,
+    info: [
+      { label: 'День', values: cols.map(c => WEEKDAYS[(c.a.getUTCDay() + 6) % 7]) },
+      { label: 'Бригада', values: cols.map(c => { const x = shiftAt(c); return x === null ? null : plan.crewOf(x) + 1; }) },
+      { label: 'День бриг.', values: cols.map(c => { const x = shiftAt(c); return x === null ? null : plan.crewDay(x); }) },
+    ],
+  };
+}
+async function exportGrid(sheets, name) {
+  try {
+    await loadScript('https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js');
+    download(await PlanExport.buildGrid({ ExcelJS, wagons: exportWagons(), codes: exportCodes(), sheets }), name);
+  } catch (err) { notify('Не удалось выгрузить план: ' + err.message); }
+}
+const inPlanMonth = (y, m) => new Date(Date.UTC(y, m + 1, 1)) > plan.start && new Date(Date.UTC(y, m, 1)) < sd(plan.slots);
+function exportMonth() {
+  if (!plan) return notify('Сначала загрузите вагоны.');
+  const y = +$('#exportYearSel').value, m = +$('#exportMonthSel').value;
+  if (!inPlanMonth(y, m)) return notify(`${MONTH_NAMES[m]} ${y} не входит в план.`);
+  return exportGrid([monthSheet(y, m)], `ТО план ${y}-${pad(m + 1)} по дням.xlsx`);
+}
+// Первый лист — год по месяцам, за ним каждый месяц по дням
+function exportYearMonths() {
+  if (!plan) return notify('Сначала загрузите вагоны.');
+  const y = +$('#exportYearSel').value, months = MONTH_NAMES.map((_, m) => m).filter(m => inPlanMonth(y, m));
+  const cols = months.map(m => ({ a: new Date(Date.UTC(y, m, 1)), b: new Date(Date.UTC(y, m + 1, 1)), label: MONTH_NAMES[m] }));
+  const events = plan.events.map(e => ({ wagon: e.wagon, code: e.code, start: sd(e.slot) }));
+  return exportGrid([{ name: `${y} по месяцам`, title: `План ТО по месяцам, ${y}`, note: 'S2/S3 — два ТО за месяц по порядку; серый — вагон ещё не поступил', cols, events, info: [], total: true, width: 11 }, ...months.map(m => monthSheet(y, m))], `ТО план ${y} по месяцам.xlsx`);
+}
+
 // Годовой план в шаблоне «ТО план <год>»
 async function exportYear() {
   if (!plan) return notify('Сначала загрузите вагоны.');
@@ -1495,20 +1638,14 @@ async function exportYear() {
   try {
     await loadScript('https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js');
     await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js');
-    const codes = [...new Set(['S2', 'S3', 'S4', 'S6', 'S7', 'S8', ...plan.types.map(t => t.code)])]
-      .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
     const data = await PlanExport.buildYear({
-      ExcelJS, JSZip, year: y, codes, from: plan.start,
-      wagons: fleet().map(w => ({ id: w.id, ktz: w.ktz, accepted: utc(since(w)) })),
+      ExcelJS, JSZip, year: y, codes: exportCodes(), from: plan.start,
+      wagons: exportWagons(),
       // цвет «Смена 1/2»: при нескольких сменах в сутки — смена, при одной — бригада; 0 — по времени суток
       events: plan.events.map(e => ({ wagon: e.wagon, code: e.code, start: sd(e.slot), shift: shiftNo(e) })),
       places: +store.params.places, limit: +store.params.weekLimit || +store.params.places * 7,
     });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([data], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
-    a.download = `ТО план ${y}.xlsx`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    download(data, `ТО план ${y}.xlsx`);
   } catch (err) { notify('Не удалось выгрузить план: ' + err.message); }
 }
 
@@ -1560,6 +1697,7 @@ function fillParams(p) {
   for (const [k, n] of Object.entries(WORK_FIELDS)) f[n].value = w[k];
   f.workPreset.value = String(WORK_PRESETS.findIndex(x => sameWork(x.work, w)));
   f.minWG.value = p.minWG ?? 1;
+  f.wash.value = p.wash ?? 0;
   $('#strat').innerHTML = p.strategy.map(stratRow).join('');
 }
 
@@ -1590,7 +1728,7 @@ $('#params').addEventListener('close', () => {
   if (!strategy.some(s => s.intervalDays > 0)) return notify('Хотя бы у одного вида ТО должна быть периодичность больше 0. Изменения не применены.');
   if (f.start.value === store.params.start) freezePast(); else delete store.frozen; // новое начало плана — новая история
   store.params = {
-    start: f.start.value, years: +f.years.value, fleetSize: +f.fleetSize.value, places: +f.places.value, tolDays: +f.tolDays.value, pullDays: +f.pullDays.value, weekLimit: +f.weekLimit.value, batchesPerWeek: +f.batchesPerWeek.value,
+    start: f.start.value, years: +f.years.value, fleetSize: +f.fleetSize.value, places: +f.places.value, wash: +f.wash.value, tolDays: +f.tolDays.value, pullDays: +f.pullDays.value, weekLimit: +f.weekLimit.value, batchesPerWeek: +f.batchesPerWeek.value,
     exchangeHours: [...new Set(f.exchangeHours.value.split(/[ ,;]+/).filter(Boolean).map(Number).filter(h => Number.isInteger(h) && h >= 0 && h <= 23))].sort((a, b) => a - b),
     work: Object.fromEntries(Object.entries(WORK_FIELDS).map(([k, n]) => [k, +f[n].value])),
     minWG: Math.min(+f.minWG.value, +f.places.value), newWagonType: f.newWagonType.value, newWagonDate: f.newWagonDate.value, strategy,
@@ -1611,6 +1749,8 @@ $('#backupFile').onchange = async e => { const f = e.target.files[0]; e.target.v
 $('#template').onclick = downloadTemplate;
 $('#demo').onclick = loadDemo;
 $('#export').onclick = exportYear;
+$('#exportMonth').onclick = exportMonth;
+$('#exportYearMonths').onclick = exportYearMonths;
 $('#exportAll').onclick = exportExcel;
 // разделы: боковая панель, нижнее меню телефона, адрес страницы
 const drawer = on => document.body.classList.toggle('drawer', on);
@@ -1644,7 +1784,8 @@ document.addEventListener('click', e => {
   td.querySelector('.more').textContent = open ? 'Свернуть' : 'Подробнее';
 });
 $('#gantt').addEventListener('click', e => { if (e.target.closest('[data-counts]')) { ganttCounts = !ganttCounts; renderGantt(); } });
-$('#track').onclick = e => { const p = e.target.closest('.place'); if (p) pickPlace(p); };
+$('#track').onchange = e => { if (e.target.dataset.washpick !== undefined) putOnWash(+e.target.dataset.washpick, e.target.value); };
+$('#track').onclick = e => { if (e.target.closest('select')) return; const p = e.target.closest('.place'); if (p) pickPlace(p); };
 $('#track').onkeydown = e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.place')) { e.preventDefault(); pickPlace(e.target); } };
 $('#cmpRun').onclick = runCompare;
 $('#cmpList').addEventListener('change', readCmpList);
@@ -1710,7 +1851,7 @@ $('#editBar').onclick = e => {
 };
 window.addEventListener('beforeunload', e => { if (edit && edit.undo.length) e.preventDefault(); });
 $('#track').addEventListener('pointerdown', trackPointer);
-$('#trackReset').onclick = () => { delete store.track[iso(sd(depotSlot))]; save(); renderDepot(); };
+$('#trackReset').onclick = () => { const day = iso(sd(depotSlot)); delete store.track?.[day]; delete store.guests?.[day]; save(); renderDepot(); };
 $('#parkSearch').oninput = renderPark;
 $('#finesMonth').onchange = e => {
   if (fines().rows.length) notify('В таблице есть строки этого месяца. Сначала закройте месяц или удалите строки.');
